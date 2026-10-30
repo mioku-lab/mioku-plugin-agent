@@ -14,6 +14,7 @@ import { createSendFileTool, createSendImageTool } from "./deliver";
 import { createViewImageTool } from "./view-image";
 import { createWebFetchTool, createWebSearchTool } from "./web";
 import { createTodoTool } from "./todo";
+import { createSkillTool } from "./skill";
 import {
   isAutoReviewMode,
   isQuietMode,
@@ -183,8 +184,12 @@ export function buildTurnTools(
       quiet: isQuietMode(policy.level),
     }),
   );
+  if (settings.skills.enabled) {
+    tools.push(
+      createSkillTool({ runtime: host.skills, scope: options.userId }),
+    );
+  }
 
-  // TODO(skills): load chat-style external skills via aiService.registerSkill.
   // TODO(mcp): Model Context Protocol client for external tool servers.
   // TODO(memory): hybrid retrieval (vector + BM25 + rerank) via the shared knowledge-base service.
 

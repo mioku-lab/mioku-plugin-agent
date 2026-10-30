@@ -32,6 +32,15 @@ export const SETTINGS_CONFIG: AgentSettingsConfig = {
     timeoutMs: 120_000,
     approvalTimeoutMs: 5 * 60_000,
   },
+  skills: {
+    enabled: true,
+    extraRoots: [],
+    maxInPrompt: 50,
+    descriptionMaxLength: 500,
+    activationTtlMs: 60 * 60_000,
+    rescanIntervalMs: 2000,
+    maxResourceFiles: 200,
+  },
   dataCollection: {
     enabled: true,
   },

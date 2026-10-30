@@ -8,6 +8,7 @@ import type {
 import type { AgentDatabase } from "./db";
 import type { SessionManager } from "./core/session";
 import type { EmotionManager } from "./core/emotion";
+import type { SkillRuntime } from "./core/skill-runtime";
 import type { ApprovalManager } from "./tools/approval";
 
 export type AgentPermissionLevel =
@@ -55,6 +56,28 @@ export interface BashConfig {
   approvalTimeoutMs: number;
 }
 
+export interface SkillsConfig {
+  enabled: boolean;
+  /** 额外扫描根，支持 `~/` 简写 */
+  extraRoots: string[];
+  /** 注入系统提示词的技能数量上限 */
+  maxInPrompt: number;
+  /** 目录里每条描述的截断长度 */
+  descriptionMaxLength: number;
+  /** 激活有效期，毫秒 */
+  activationTtlMs: number;
+  /** 全量扫描间隔，毫秒；0 表示每轮都扫 */
+  rescanIntervalMs: number;
+  /** 单个技能的附带文件上限 */
+  maxResourceFiles: number;
+}
+
+/** WebUI 里逐个技能的开关，单独存 config/agent/skills.json */
+export interface SkillsStateConfig {
+  /** 被关掉的技能名 */
+  disabled: string[];
+}
+
 export interface AgentSettingsConfig {
   maxIterations: number;
   temperature: number;
@@ -65,6 +88,7 @@ export interface AgentSettingsConfig {
   webSearch: WebSearchConfig;
   webFetch: WebFetchConfig;
   bash: BashConfig;
+  skills: SkillsConfig;
   dataCollection: { enabled: boolean };
   debug: boolean;
 }
@@ -100,6 +124,7 @@ export interface AgentHost {
   approvals: ApprovalManager;
   sessions: SessionManager;
   emotions: EmotionManager;
+  skills: SkillRuntime;
   getBase(): AgentBaseConfig;
   getSettings(): AgentSettingsConfig;
   getChatShared(): Promise<ChatSharedConfig>;

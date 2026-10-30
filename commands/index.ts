@@ -601,4 +601,118 @@ export function registerCommands(host: AgentHost): void {
       await reply(event, lines.join("\n"));
     },
   });
+
+  ctx.command({
+    name: "agent-skill",
+    match: /^\.?agent\s+skill(?:\s+(list|info|use|off|reload))?(?:\s+(\S+))?$/i,
+    prefixes: false,
+    permission: "master",
+    description: "查看/加载/卸载 agent 技能",
+    usage: ".agent skill [list|info <名称>|use <名称>|off <名称>|reload]",
+    handler: async ({ event, match }) => {
+      const userId = await requireUser(host, event);
+      if (!userId) return;
+      const settings = host.getSettings();
+      if (!settings.skills.enabled) {
+        await reply(event, "技能功能已关闭，请在 WebUI 的 agent 设置里打开");
+        return;
+      }
+
+      const action = String(match?.[1] ?? "list").toLowerCase();
+      const target = String(match?.[2] ?? "").trim();
+      const rootLine = `根：${host.skills
+        .roots()
+        .map((root) => root.label)
+        .join("、")}`;
+
+      if (action === "reload") {
+        host.skills.invalidate();
+        const list = await host.skills.list({ force: true });
+        const broken = host.skills
+          .diagnostics()
+          .filter((item) => item.level === "error").length;
+        await reply(
+          event,
+          `技能已重扫：${list.length} 个${broken > 0 ? `，${broken} 个文件不可用` : ""}\n${rootLine}`,
+        );
+        return;
+      }
+
+      if (action === "list") {
+        const list = await host.skills.list();
+        if (list.length === 0) {
+          await reply(event, `没有发现技能。\n${rootLine}`);
+          return;
+        }
+        const active = new Set(
+          host.skills.active(userId).map((item) => item.name),
+        );
+        const lines = list.map((skill) => {
+          const marks = [
+            skill.invoke.modelInvocable ? "" : "仅手动",
+            active.has(skill.name) ? "已加载" : "",
+          ].filter(Boolean);
+          return `- ${skill.name}${marks.length > 0 ? `（${marks.join("、")}）` : ""}：${skill.description.slice(0, 60)}`;
+        });
+        await reply(
+          event,
+          [`共 ${list.length} 个技能：`, ...lines, rootLine].join("\n"),
+        );
+        return;
+      }
+
+      if (!target) {
+        await reply(
+          event,
+          "请给出技能名称，例如 .agent skill info mioku-code-style",
+        );
+        return;
+      }
+
+      if (action === "info") {
+        const summary = (await host.skills.list()).find(
+          (item) => item.name === target,
+        );
+        if (!summary) {
+          await reply(event, `没有名为 ${target} 的技能`);
+          return;
+        }
+        const definition =
+          (await host.skills.loadForUser(target)) ??
+          (await host.skills.loadForModel(target, userId));
+        const lines = [
+          `技能：${summary.name}`,
+          `描述：${summary.description}`,
+          `来源：${summary.rootId}`,
+          `目录：${summary.dir}`,
+          `调用：模型${summary.invoke.modelInvocable ? "可" : "不可"} / 用户${summary.invoke.userInvocable ? "可" : "不可"}`,
+          `附带文件：${summary.resources.length} 个`,
+        ];
+        if (definition?.compatibility) {
+          lines.push(`环境要求：${definition.compatibility}`);
+        }
+        await reply(event, lines.join("\n"));
+        return;
+      }
+
+      if (action === "use") {
+        const definition = await host.skills.loadForUser(target);
+        if (!definition) {
+          await reply(event, `无法加载技能 ${target}：不存在或不允许用户调用`);
+          return;
+        }
+        host.skills.activate(userId, definition);
+        host.skills.queueInjection(userId, host.skills.render(definition));
+        const minutes = Math.round(settings.skills.activationTtlMs / 60_000);
+        await reply(event, `已加载技能 ${target}`);
+        return;
+      }
+
+      const removed = host.skills.deactivate(userId, target);
+      await reply(
+        event,
+        removed ? `已卸载技能 ${target}` : `技能 ${target} 当前未加载`,
+      );
+    },
+  });
 }

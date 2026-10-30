@@ -3,6 +3,7 @@ import type { MiokuContext } from "mioku";
 import { initDatabase } from "./db";
 import { SessionManager } from "./core/session";
 import { EmotionManager } from "./core/emotion";
+import { SkillRuntime } from "./core/skill-runtime";
 import { ApprovalManager } from "./tools/approval";
 import { readChatSharedConfig } from "./core/chat-config";
 import { registerAgentPlatforms } from "./platforms";
@@ -16,11 +17,13 @@ import {
 } from "./core/model";
 import { BASE_CONFIG } from "./configs/base";
 import { SETTINGS_CONFIG } from "./configs/settings";
+import { SKILLS_STATE_CONFIG } from "./configs/skills";
 import type {
   AgentBaseConfig,
   AgentHost,
   AgentSettingsConfig,
   ResolvedModel,
+  SkillsStateConfig,
 } from "./types";
 
 function normalizeIdList(input: unknown): string[] {
@@ -49,6 +52,11 @@ export default definePlugin({
     if (configService) {
       await configService.registerConfig("agent", "base", BASE_CONFIG);
       await configService.registerConfig("agent", "settings", SETTINGS_CONFIG);
+      await configService.registerConfig(
+        "agent",
+        "skills",
+        SKILLS_STATE_CONFIG,
+      );
     }
 
     let cachedBase: AgentBaseConfig = mergeAgentConfig(
@@ -59,7 +67,14 @@ export default definePlugin({
       SETTINGS_CONFIG,
       (await configService?.getConfig("agent", "settings")) ?? {},
     );
+    let cachedSkillsState: SkillsStateConfig = mergeAgentConfig(
+      SKILLS_STATE_CONFIG,
+      (await configService?.getConfig("agent", "skills")) ?? {},
+    );
     if (!Array.isArray(cachedBase.access.users)) cachedBase.access.users = [];
+    if (!Array.isArray(cachedSkillsState.disabled)) {
+      cachedSkillsState.disabled = [];
+    }
 
     let modelOverride: ModelOverride | undefined;
 
@@ -95,6 +110,15 @@ export default definePlugin({
         (await configService?.getConfig("agent", "settings")) ?? {},
       );
     };
+    const refreshSkillsState = async () => {
+      cachedSkillsState = mergeAgentConfig(
+        SKILLS_STATE_CONFIG,
+        (await configService?.getConfig("agent", "skills")) ?? {},
+      );
+      if (!Array.isArray(cachedSkillsState.disabled)) {
+        cachedSkillsState.disabled = [];
+      }
+    };
     await refreshOverride();
     if (configService) {
       configService.onConfigChange("agent", "base", () =>
@@ -107,6 +131,11 @@ export default definePlugin({
           ctx.logger.error(`刷新 agent/settings 缓存失败: ${err}`),
         ),
       );
+      configService.onConfigChange("agent", "skills", () =>
+        refreshSkillsState().catch((err) =>
+          ctx.logger.error(`刷新 agent/skills 缓存失败: ${err}`),
+        ),
+      );
     }
 
     const db = await initDatabase();
@@ -115,6 +144,11 @@ export default definePlugin({
     const emotions = new EmotionManager((userId, emotion) =>
       sessions.setEmotion(userId, emotion),
     );
+    const skills = new SkillRuntime({
+      getConfig: () => cachedSettings.skills,
+      getDisabled: () => cachedSkillsState.disabled,
+      logger: ctx.logger,
+    });
 
     const resolveModel = (): ResolvedModel | null =>
       resolveAgentModel({
@@ -132,6 +166,7 @@ export default definePlugin({
       approvals,
       sessions,
       emotions,
+      skills,
       getBase: () => cachedBase,
       getSettings: () => cachedSettings,
       getChatShared: () => readChatSharedConfig(configService),
@@ -166,6 +201,16 @@ export default definePlugin({
     ctx.logger.info(
       `agent 插件加载成功 (model=${resolved ? resolved.model : "?"}, level=${cachedBase.permissionLevel})`,
     );
+    if (cachedSettings.skills.enabled) {
+      void skills
+        .list()
+        .then((list) =>
+          ctx.logger.info(
+            `[agent] 技能目录 ${list.length} 个（模型可用 ${list.filter((item) => item.invoke.modelInvocable).length} 个）`,
+          ),
+        )
+        .catch((err) => ctx.logger.warn(`[agent] 技能扫描失败：${err}`));
+    }
 
     return () => {
       disposePlatforms();

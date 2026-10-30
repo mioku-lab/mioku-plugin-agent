@@ -15,7 +15,8 @@
 - **个人工作区**：每个「适配器 + 用户」独立工作区，默认 `data/agent/workspace/<适配器>_<用户id>`（openid 平台同样隔离）
 - **聊天内审批**：非 full 权限档下 bash 命令需 `.agent approve` 批准（不带 id 时处理该用户最近一次请求）；每条命令都必须带 `purpose`，审批与执行告知都会带上用途
 - **操作合并转发**（仅 `full`）：命令、写入、编辑不再逐条推送，而是攒到本轮结束、在最终回复**之前**合并成一条合并转发消息（卡片来源「Agent 执行记录」，外显小字是操作条数与用户请求摘要，总摘要是各类操作计数与失败数；首节点为简介，其余节点按时间顺序记录每条命令/文件改动，含用途、耗时与失败输出）。适配器不支持转发时自动降级为普通文本消息。`read`/`glob`/`grep`/联网/看图等只读操作不记录。`auto` 不合并，仍逐条即时推送
-- **工具面**：read / write / edit / glob / grep / bash / view_image / send_file / send_image / web_search (SearXNG) / web_fetch / todo_write
+- **工具面**：read / write / edit / glob / grep / bash / view_image / send_file / send_image / web_search (SearXNG) / web_fetch / todo_write / skill
+- **技能（Agent Skills）**：直接用 Codex / Claude Code 那套 `SKILL.md` 技能包，不需要转换格式。按三级渐进披露工作——**元数据**（name + description）常驻系统提示词的 `<available_skills>` 目录；命中任务时模型调用 `skill` 工具取回正文（`<skill_content>`）；技能自带的 `references/` `scripts/` `assets/` 由 `read` / `glob` / `grep` / `bash` 按需使用。扫描五个标准技能根，**开箱即用**：`.agents/skills`(100) → `.claude/skills`(200) → 自定义根(300) → `~/.agents/skills`(400) → `~/.claude/skills`(500) → `~/.codex/skills`(600)，靠前的同名技能获胜。`npx skills add` 装的、Claude Code / Codex 已经在用的技能都能被直接识别。frontmatter 以 [agentskills.io 规范](https://agentskills.io/specification) 的六个字段为准（`name` / `description` / `license` / `compatibility` / `metadata` / `allowed-tools`），另外识别 Claude Code 的调用控制字段 `disable-model-invocation` 与 `user-invocable`；其余字段只告警不报错，所以别家的扩展技能也装得上。目录每轮按 mtime 增量重扫（默认 2 秒 TTL），WebUI 装完**不重启**下一轮即可用
 - **附件自动下载**：用户发来的图片/文件/音视频统一按文件自动落到 `download/<今天日期>/`，**保留原始文件名与后缀**（`file_name` → segment 的 `file` → `path` → URL 文件名，缺后缀才用 content-type 补）；user 消息里带 `message_id`、`name` 和 `[file://路径]`，图片额外作为图片内容附加给模型。文件消息只有 `file_id` 时按平台分支解析下载地址，见下
 - **消息引用**：模型在回复首行写 `[reply:message_id]` 即可引用（回复）指定聊天消息，标记会被移除并只作用于本轮第一条消息
 - **运行中插话**：Agent 正在跑时用户继续发消息，不再排队等下一轮，而是并入**当前请求**的下一次迭代（DSH 式 steering），模型在同一个回复里就能看到并调整；日志里 `steer queued` 表示已入队、`steer merged into running turn` 表示已并入本轮请求
@@ -28,7 +29,7 @@
 - **缓存友好**：单条 system 提示词按「变化频率」排序（人设/风格/规则/工具 → 环境/情绪/目标/计划），时间只精确到小时且情绪不再自动刷新；user 消息只保留正文、`message_id` 与媒体清单
 - **自动上下文压缩**：超过阈值时用工作模型把较早对话压缩为摘要
 - **数据收集**：运行记录、工具调用明细落盘 `data/agent/agent.db`；token 用量通过 AI 服务 usage 上报（source=agent）
-- **TODO**：skills 加载、MCP 协议、长期记忆/知识库（vector + BM25 + rerank 混合检索，规划为独立 service）
+- **TODO**：MCP 协议、长期记忆/知识库（vector + BM25 + rerank 混合检索，规划为独立 service）
 
 ## 触发范围
 
@@ -52,6 +53,11 @@
 | `.agent stop`                                                    | 停止当前正在运行的会话：中止模型请求、拒绝待审批命令、丢弃排队消息                                    | master |
 | `.agent clear` / `.agent clear confirm`                          | 清除该用户全部保存会话（含归档）及其消息/运行记录，需二次确认（60 秒内有效）                             | master |
 | `.agent status`                                                  | 会话、权限、模型/情绪、token 速度/用量/上下文占用（读自 AI 服务 usage 记录）、目标/计划与待审批项          | master |
+| `.agent skill` / `.agent skill list`                             | 列出全部技能（标注「仅手动」与「已加载」）与扫描根                                            | master |
+| `.agent skill info <名称>`                                         | 技能详情：来源根、目录、调用策略、附带文件数与环境要求                                          | master |
+| `.agent skill use <名称>`                                          | 显式加载技能，正文在下一条消息注入；对 `disable-model-invocation` 的技能这是唯一入口            | master |
+| `.agent skill off <名称>`                                          | 取消该技能的加载状态                                                           | master |
+| `.agent skill reload`                                            | 清空缓存并强制重扫全部技能根                                                       | master |
 
 Token 数据来自 AI 服务的 usage 记录（`AIService.getUsageRecords`，按 session_id 查询），输出速度按最近一次请求与全会话平均分别显示，上下文占用按最近一次请求的输入+输出 token 与模型窗口求占比。
 

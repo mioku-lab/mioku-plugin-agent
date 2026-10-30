@@ -79,6 +79,10 @@ export interface SystemPromptOptions {
   toolNames: string[];
   goal?: string;
   plan?: Array<{ content: string; status: string }>;
+  /** 技能目录段（稳定区，随技能集合变化） */
+  skillCatalog?: string;
+  /** 已激活技能段（动态区） */
+  loadedSkills?: string;
 }
 
 export function buildSystemPrompt(options: SystemPromptOptions): string {
@@ -93,6 +97,8 @@ export function buildSystemPrompt(options: SystemPromptOptions): string {
     toolNames,
     goal,
     plan,
+    skillCatalog,
+    loadedSkills,
   } = options;
   const sections: string[] = [];
 
@@ -170,6 +176,9 @@ export function buildSystemPrompt(options: SystemPromptOptions): string {
   }
   sections.push(toolLines.join("\n"));
 
+  // 技能段属稳定区，放环境之前以保住前缀缓存
+  if (skillCatalog?.trim()) sections.push(skillCatalog.trim());
+
   sections.push(
     [
       "## Environment",
@@ -182,6 +191,8 @@ export function buildSystemPrompt(options: SystemPromptOptions): string {
 
   const emotionSection = buildEmotionSection(emotion, currentEmotion);
   if (emotionSection) sections.push(emotionSection);
+
+  if (loadedSkills?.trim()) sections.push(loadedSkills.trim());
 
   if (goal?.trim()) {
     sections.push(

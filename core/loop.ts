@@ -10,6 +10,10 @@ import type { AgentHost } from "../types";
 import { buildTurnTools } from "../tools";
 import { TurnSender } from "./send";
 import { buildSystemPrompt } from "./prompt";
+import {
+  buildLoadedSkillsSection,
+  buildSkillCatalogSection,
+} from "./skill-prompt";
 import { maybeCompact } from "./compaction";
 import { cleanEmotionMarkers, stripThinkBlocks } from "./units";
 import { identityOf, type AgentIdentity } from "./identity";
@@ -252,6 +256,17 @@ function steeringContent(
   return [{ type: "text", text: `${notice}\n${firstText}` }, ...rest];
 }
 
+function withSkillInjections(
+  content: string | MultimodalContentItem[],
+  injections: readonly string[],
+): string | MultimodalContentItem[] {
+  if (injections.length === 0) return content;
+  const text = injections.join("\n\n");
+  return typeof content === "string"
+    ? `${content}\n\n${text}`
+    : [...content, { type: "text", text }];
+}
+
 async function executeTurn(
   host: AgentHost,
   event: MessageEvent,
@@ -271,7 +286,12 @@ async function executeTurn(
   const activity = new TurnActivity(digestMode);
 
   if (!resolved) {
-    await replyError(host, bot, sendUserId, "AI 服务不可用，请先在 WebUI 配置模型");
+    await replyError(
+      host,
+      bot,
+      sendUserId,
+      "AI 服务不可用，请先在 WebUI 配置模型",
+    );
     return;
   }
 
@@ -356,6 +376,14 @@ async function executeTurn(
       level,
       workspaceRoot: host.workspaceRoot(userId),
     };
+    const skillCatalog = settings.skills.enabled
+      ? buildSkillCatalogSection(
+          await host.skills.listModelInvocable(),
+          settings.skills.maxInPrompt,
+          settings.skills.descriptionMaxLength,
+        )
+      : "";
+    const loadedSkills = buildLoadedSkillsSection(host.skills.active(userId));
     const systemPrompt = buildSystemPrompt({
       persona,
       replyStyle: shared.replyStyle,
@@ -367,6 +395,8 @@ async function executeTurn(
       toolNames: guardedTools.map((item) => item.name),
       goal: sessionRow.goal,
       plan: sessionRow.plan,
+      skillCatalog,
+      loadedSkills,
     });
 
     const messages: AgentChatMessage[] = [
@@ -381,7 +411,13 @@ async function executeTurn(
     for (const message of priorHistory) {
       messages.push({ role: message.role, content: message.content });
     }
-    messages.push({ role: "user", content: input.content });
+    messages.push({
+      role: "user",
+      content: withSkillInjections(
+        input.content,
+        host.skills.takeInjections(userId),
+      ),
+    });
     host.sessions.append(userId, "user", input.text);
 
     if (settings.debug) {
