@@ -83,6 +83,8 @@ export interface SystemPromptOptions {
   skillCatalog?: string;
   /** 已激活技能段（动态区） */
   loadedSkills?: string;
+  /** MCP 服务器与目录段（稳定区） */
+  mcpSection?: string;
 }
 
 export function buildSystemPrompt(options: SystemPromptOptions): string {
@@ -99,6 +101,7 @@ export function buildSystemPrompt(options: SystemPromptOptions): string {
     plan,
     skillCatalog,
     loadedSkills,
+    mcpSection,
   } = options;
   const sections: string[] = [];
 
@@ -176,8 +179,9 @@ export function buildSystemPrompt(options: SystemPromptOptions): string {
   }
   sections.push(toolLines.join("\n"));
 
-  // 技能段属稳定区，放环境之前以保住前缀缓存
+  // 技能段与 MCP 段属稳定区，放环境之前以保住前缀缓存
   if (skillCatalog?.trim()) sections.push(skillCatalog.trim());
+  if (mcpSection?.trim()) sections.push(mcpSection.trim());
 
   sections.push(
     [

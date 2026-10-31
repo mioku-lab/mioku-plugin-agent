@@ -211,9 +211,10 @@ export function createBashTool(deps: BashToolDeps): AITool {
       if (verdict.dangerous) {
         const { approval, promise } = approvals.create(
           {
+            kind: "bash",
             userId,
-            command,
-            cwd: policy.workspaceRoot,
+            target: command,
+            scope: policy.workspaceRoot,
             level: policy.level,
             purpose,
             reason: verdict.reason,
@@ -223,8 +224,8 @@ export function createBashTool(deps: BashToolDeps): AITool {
         await reporter
           .approval({
             id: approval.id,
-            command: approval.command,
-            cwd: approval.cwd,
+            command: approval.target,
+            cwd: approval.scope,
             level: approval.level,
             purpose: approval.purpose,
             reason: approval.reason,

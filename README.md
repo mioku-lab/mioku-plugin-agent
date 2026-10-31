@@ -15,8 +15,9 @@
 - **个人工作区**：每个「适配器 + 用户」独立工作区，默认 `data/agent/workspace/<适配器>_<用户id>`（openid 平台同样隔离）
 - **聊天内审批**：非 full 权限档下 bash 命令需 `.agent approve` 批准（不带 id 时处理该用户最近一次请求）；每条命令都必须带 `purpose`，审批与执行告知都会带上用途
 - **操作合并转发**（仅 `full`）：命令、写入、编辑不再逐条推送，而是攒到本轮结束、在最终回复**之前**合并成一条合并转发消息（卡片来源「Agent 执行记录」，外显小字是操作条数与用户请求摘要，总摘要是各类操作计数与失败数；首节点为简介，其余节点按时间顺序记录每条命令/文件改动，含用途、耗时与失败输出）。适配器不支持转发时自动降级为普通文本消息。`read`/`glob`/`grep`/联网/看图等只读操作不记录。`auto` 不合并，仍逐条即时推送
-- **工具面**：read / write / edit / glob / grep / bash / view_image / send_file / send_image / web_search (SearXNG) / web_fetch / todo_write / skill
+- **工具面**：read / write / edit / glob / grep / bash / view_image / send_file / send_image / web_search (SearXNG) / web_fetch / todo_write / skill / MCP 工具（`mcp__*` 与 `mcp_call`）
 - **技能（Agent Skills）**：直接用 Codex / Claude Code 那套 `SKILL.md` 技能包，不需要转换格式。按三级渐进披露工作——**元数据**（name + description）常驻系统提示词的 `<available_skills>` 目录；命中任务时模型调用 `skill` 工具取回正文（`<skill_content>`）；技能自带的 `references/` `scripts/` `assets/` 由 `read` / `glob` / `grep` / `bash` 按需使用。扫描五个标准技能根，**开箱即用**：`.agents/skills`(100) → `.claude/skills`(200) → 自定义根(300) → `~/.agents/skills`(400) → `~/.claude/skills`(500) → `~/.codex/skills`(600)，靠前的同名技能获胜。`npx skills add` 装的、Claude Code / Codex 已经在用的技能都能被直接识别。frontmatter 以 [agentskills.io 规范](https://agentskills.io/specification) 的六个字段为准（`name` / `description` / `license` / `compatibility` / `metadata` / `allowed-tools`），另外识别 Claude Code 的调用控制字段 `disable-model-invocation` 与 `user-invocable`；其余字段只告警不报错，所以别家的扩展技能也装得上。目录每轮按 mtime 增量重扫（默认 2 秒 TTL），WebUI 装完**不重启**下一轮即可用
+- **MCP（Model Context Protocol）**：接入外部 MCP 服务器，把它们的工具交给模型。stdio / Streamable HTTP / SSE 三种传输；工具以 `mcp__<服务器>__<工具>` 命名进工具表，连接、掉线重连与工具目录热更新由 `mioku-service-mcp` 服务负责。数量超预算的工具不丢弃，而是进系统提示词的目录段并保留 `mcp_call` 兜底入口（调用失败时回吐 input schema 让模型自纠）。`read-only` / `workspace-write` 档不注入 MCP 工具；服务器可按需选择「每次审批 / 执行告知 / 静默执行」，`yolo` 档一律不审批也不通知。MCP 服务未安装时插件照常工作，只是没有 MCP 工具
 - **附件自动下载**：用户发来的图片/文件/音视频统一按文件自动落到 `download/<今天日期>/`，**保留原始文件名与后缀**（`file_name` → segment 的 `file` → `path` → URL 文件名，缺后缀才用 content-type 补）；user 消息里带 `message_id`、`name` 和 `[file://路径]`，图片额外作为图片内容附加给模型。文件消息只有 `file_id` 时按平台分支解析下载地址，见下
 - **消息引用**：模型在回复首行写 `[reply:message_id]` 即可引用（回复）指定聊天消息，标记会被移除并只作用于本轮第一条消息
 - **运行中插话**：Agent 正在跑时用户继续发消息，不再排队等下一轮，而是并入**当前请求**的下一次迭代（DSH 式 steering），模型在同一个回复里就能看到并调整；日志里 `steer queued` 表示已入队、`steer merged into running turn` 表示已并入本轮请求
@@ -29,7 +30,7 @@
 - **缓存友好**：单条 system 提示词按「变化频率」排序（人设/风格/规则/工具 → 环境/情绪/目标/计划），时间只精确到小时且情绪不再自动刷新；user 消息只保留正文、`message_id` 与媒体清单
 - **自动上下文压缩**：超过阈值时用工作模型把较早对话压缩为摘要
 - **数据收集**：运行记录、工具调用明细落盘 `data/agent/agent.db`；token 用量通过 AI 服务 usage 上报（source=agent）
-- **TODO**：MCP 协议、长期记忆/知识库（vector + BM25 + rerank 混合检索，规划为独立 service）
+- **TODO**：长期记忆/知识库（vector + BM25 + rerank 混合检索，规划为独立 service）
 
 ## 触发范围
 
@@ -58,9 +59,14 @@
 | `.agent skill use <名称>`                                          | 显式加载技能，正文在下一条消息注入；对 `disable-model-invocation` 的技能这是唯一入口            | master |
 | `.agent skill off <名称>`                                          | 取消该技能的加载状态                                                           | master |
 | `.agent skill reload`                                            | 清空缓存并强制重扫全部技能根                                                       | master |
+| `.agent mcp` / `.agent mcp list`                                 | 列出 MCP 服务器：状态、传输方式、工具数                                  | master |
+| `.agent mcp tools [名称]`                                          | 列出 MCP 工具与模型可见名（标注需 `mcp_call` 的）                       | master |
+| `.agent mcp status <名称>`                                         | 单个服务器详情：协议版本、能力、工具数、最近错误与日志                        | master |
+| `.agent mcp connect <名称>` / `.agent mcp disconnect <名称>`         | 手动连接 / 断开                                             | master |
+| `.agent mcp reload`                                              | 重读 `config/service/mcp/servers.json` 并协调连接                      | master |
 
 Token 数据来自 AI 服务的 usage 记录（`AIService.getUsageRecords`，按 session_id 查询），输出速度按最近一次请求与全会话平均分别显示，上下文占用按最近一次请求的输入+输出 token 与模型窗口求占比。
 
 ## 依赖服务
 
-`ai` / `config` / `screenshot`（Markdown 截图关闭时可不装）。
+`ai` / `config` / `screenshot`（Markdown 截图关闭时可不装）/ `mcp`（不装则没有 MCP 工具，其余功能不受影响）。

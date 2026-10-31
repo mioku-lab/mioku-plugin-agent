@@ -6,7 +6,7 @@ import type {
 } from "mioku";
 import type { AgentPermissionLevel } from "../types";
 
-export type ActivityKind = "bash" | "write" | "edit";
+export type ActivityKind = "bash" | "write" | "edit" | "mcp";
 
 export interface ActivityEntry {
   kind: ActivityKind;
@@ -40,6 +40,7 @@ const KIND_LABELS: Record<ActivityKind, string> = {
   bash: "命令",
   write: "写入",
   edit: "编辑",
+  mcp: "MCP",
 };
 
 const OUTPUT_EXCERPT = 240;
@@ -93,8 +94,21 @@ export class TurnActivity {
     durationMs: number,
   ): void {
     if (!this.enabled) return;
-    if (toolName !== "write" && toolName !== "edit") return;
     const record = (result ?? {}) as Record<string, unknown>;
+
+    if (toolName.startsWith("mcp__")) {
+      const text = String(record.content ?? record.error ?? "");
+      this.record({
+        kind: "mcp",
+        title: toolName,
+        note: text ? truncate(text, 160) : undefined,
+        ok: !record.error && record.success !== false,
+        durationMs,
+      });
+      return;
+    }
+
+    if (toolName !== "write" && toolName !== "edit") return;
     const detail = record.error
       ? `错误：${truncate(String(record.error), 160)}`
       : toolName === "write" && typeof record.bytes === "number"

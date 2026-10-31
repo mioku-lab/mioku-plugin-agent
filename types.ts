@@ -78,6 +78,12 @@ export interface SkillsStateConfig {
   disabled: string[];
 }
 
+export interface McpAgentConfig {
+  enabled: boolean;
+  /** 进工具表的 MCP 工具数上限，防止挤掉内置工具 */
+  maxTools: number;
+}
+
 export interface AgentSettingsConfig {
   maxIterations: number;
   temperature: number;
@@ -89,6 +95,7 @@ export interface AgentSettingsConfig {
   webFetch: WebFetchConfig;
   bash: BashConfig;
   skills: SkillsConfig;
+  mcp: McpAgentConfig;
   dataCollection: { enabled: boolean };
   debug: boolean;
 }

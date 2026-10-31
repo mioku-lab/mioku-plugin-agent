@@ -41,6 +41,10 @@ export const SETTINGS_CONFIG: AgentSettingsConfig = {
     rescanIntervalMs: 2000,
     maxResourceFiles: 200,
   },
+  mcp: {
+    enabled: true,
+    maxTools: 48,
+  },
   dataCollection: {
     enabled: true,
   },

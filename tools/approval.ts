@@ -1,10 +1,15 @@
 import type { AgentPermissionLevel } from "../types";
 
+export type ApprovalKind = "bash" | "mcp";
+
 export interface PendingApproval {
   id: string;
+  kind: ApprovalKind;
   userId: string;
-  command: string;
-  cwd: string;
+  /** bash：命令行；mcp：模型可见工具名 */
+  target: string;
+  /** bash：工作目录；mcp：服务器名 */
+  scope: string;
   level: AgentPermissionLevel;
   purpose: string;
   reason: string;
@@ -25,7 +30,7 @@ export class ApprovalManager {
     info: Omit<PendingApproval, "id" | "createdAt">,
     timeoutMs: number,
   ): { approval: PendingApproval; promise: Promise<boolean> } {
-    const id = `bash_${Date.now().toString(36)}_${(this.seq++).toString(36)}`;
+    const id = `${info.kind}_${Date.now().toString(36)}_${(this.seq++).toString(36)}`;
     const entry: PendingEntry = {
       ...info,
       id,
@@ -107,9 +112,10 @@ export class ApprovalManager {
   private toPending(entry: PendingEntry): PendingApproval {
     return {
       id: entry.id,
+      kind: entry.kind,
       userId: entry.userId,
-      command: entry.command,
-      cwd: entry.cwd,
+      target: entry.target,
+      scope: entry.scope,
       level: entry.level,
       purpose: entry.purpose,
       reason: entry.reason,

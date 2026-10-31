@@ -14,6 +14,7 @@ import {
   buildLoadedSkillsSection,
   buildSkillCatalogSection,
 } from "./skill-prompt";
+import { buildMcpSection } from "./mcp-prompt";
 import { maybeCompact } from "./compaction";
 import { cleanEmotionMarkers, stripThinkBlocks } from "./units";
 import { identityOf, type AgentIdentity } from "./identity";
@@ -358,14 +359,16 @@ async function executeTurn(
     const sessionRow = host.sessions.get(userId);
     const priorHistory = host.sessions.history(sessionRow);
 
-    const { tools, webSearchState } = buildTurnTools(host, {
-      userId,
-      sendUserId,
-      bot,
-      runId,
-      reporter,
-      activity,
-    });
+    const { tools, webSearchState, mcpCatalog, mcpServers, mcpHasCallTool } =
+      buildTurnTools(host, {
+        userId,
+        sendUserId,
+        bot,
+        runId,
+        reporter,
+        activity,
+        describeImages: (urls) => describeImageUrls(host, urls),
+      });
     const guardedTools = guardWebSearch(
       tools,
       webSearchState,
@@ -397,6 +400,11 @@ async function executeTurn(
       plan: sessionRow.plan,
       skillCatalog,
       loadedSkills,
+      mcpSection: buildMcpSection({
+        servers: mcpServers,
+        catalogOnly: mcpCatalog,
+        hasCallTool: mcpHasCallTool,
+      }),
     });
 
     const messages: AgentChatMessage[] = [

@@ -1,4 +1,6 @@
 import type { AIUsageRecordSummary, MessageEvent } from "mioku";
+import { getService } from "mioku";
+import { McpService } from "mioku-service-mcp";
 import type { AgentHost } from "../types";
 import type { SessionPlanItem } from "../db";
 import { maybeCompact } from "../core/compaction";
@@ -592,7 +594,7 @@ export function registerCommands(host: AgentHost): void {
             ? pending
                 .map(
                   (item) =>
-                    `${item.command.slice(0, 40)}（用途：${item.purpose.slice(0, 40)}）`,
+                    `${item.kind === "mcp" ? "MCP " : ""}${item.target.slice(0, 40)}（用途：${item.purpose.slice(0, 40)}）`,
                 )
                 .join("; ")
             : "无"
@@ -712,6 +714,145 @@ export function registerCommands(host: AgentHost): void {
       await reply(
         event,
         removed ? `已卸载技能 ${target}` : `技能 ${target} 当前未加载`,
+      );
+    },
+  });
+
+  ctx.command({
+    name: "agent-mcp",
+    match:
+      /^\.?agent\s+mcp(?:\s+(list|tools|status|connect|disconnect|reload))?(?:\s+(\S+))?$/i,
+    prefixes: false,
+    permission: "master",
+    description: "查看与管理 MCP 服务器",
+    usage:
+      ".agent mcp [list|tools <名称>|status <名称>|connect <名称>|disconnect <名称>|reload]",
+    handler: async ({ event, match }) => {
+      await requireUser(host, event);
+      const mcp = getService(host.ctx, McpService);
+      if (!mcp) {
+        await reply(event, "MCP 服务未加载，请先安装 mioku-service-mcp");
+        return;
+      }
+      if (!host.getSettings().mcp.enabled) {
+        await reply(event, "MCP 功能已关闭，请在 WebUI 的 Agent 设置里打开");
+        return;
+      }
+
+      const action = String(match?.[1] ?? "list").toLowerCase();
+      const target = String(match?.[2] ?? "").trim();
+
+      if (action === "reload") {
+        await mcp.reload();
+        const count = mcp.listServers().length;
+        await reply(event, `MCP 配置已重载：${count} 个服务器`);
+        return;
+      }
+
+      if (action === "connect" || action === "disconnect") {
+        if (!target) {
+          await reply(event, `请给出服务器名称，例如 .agent mcp ${action} fs`);
+          return;
+        }
+        const result =
+          action === "connect"
+            ? await mcp.connect(target)
+            : await mcp.disconnect(target);
+        if ("error" in result) {
+          await reply(event, result.error);
+          return;
+        }
+        await reply(
+          event,
+          `${target} 当前状态：${result.state}${result.lastError ? `（${result.lastError.slice(0, 120)}）` : ""}`,
+        );
+        return;
+      }
+
+      if (action === "tools") {
+        const tools = mcp
+          .listAllTools()
+          .filter((tool) => !target || tool.server === target);
+        if (tools.length === 0) {
+          await reply(
+            event,
+            target ? `服务器 ${target} 没有工具` : "没有可用的 MCP 工具",
+          );
+          return;
+        }
+        const lines = tools.map(
+          (tool) =>
+            `- ${tool.publicName}${tool.catalogOnly ? "（需 mcp_call）" : ""}：${tool.description.slice(0, 60)}`,
+        );
+        await reply(
+          event,
+          [`共 ${tools.length} 个 MCP 工具：`, ...lines].join("\n"),
+        );
+        return;
+      }
+
+      if (action === "status") {
+        const status = target ? mcp.getServer(target) : undefined;
+        if (!status) {
+          await reply(
+            event,
+            target ? `没有名为 ${target} 的服务器` : "请给出服务器名称",
+          );
+          return;
+        }
+        const lines = [
+          `服务器：${status.name}（${status.state}）`,
+          `传输：${status.transport} — ${status.target}`,
+          `审批：${status.approval}`,
+          status.serverInfo
+            ? `服务端：${status.serverInfo.name}@${status.serverInfo.version}`
+            : "",
+          status.protocolVersion ? `协议版本：${status.protocolVersion}` : "",
+          `能力：${
+            [
+              status.capabilities.tools ? "tools" : "",
+              status.capabilities.resources ? "resources" : "",
+              status.capabilities.prompts ? "prompts" : "",
+            ]
+              .filter(Boolean)
+              .join("、") || "无"
+          }`,
+          `工具：${status.toolCount} 个（${status.catalogOnlyCount} 个需 mcp_call）`,
+          status.lastConnectedAt
+            ? `最近连接：${new Date(status.lastConnectedAt).toLocaleString()}`
+            : "",
+          status.reconnectAttempts > 0
+            ? `重连次数：${status.reconnectAttempts}`
+            : "",
+          status.lastError ? `最近错误：${status.lastError.slice(0, 200)}` : "",
+        ].filter(Boolean);
+        const logs = mcp.recentLogs(status.name, 5);
+        if (logs.length > 0) {
+          lines.push("最近日志：");
+          for (const entry of logs) {
+            lines.push(`  [${entry.level}] ${entry.message.slice(0, 140)}`);
+          }
+        }
+        await reply(event, lines.join("\n"));
+        return;
+      }
+
+      const servers = mcp.listServers();
+      if (servers.length === 0) {
+        await reply(event, "还没有配置 MCP 服务器，请在WebUI中添加");
+        return;
+      }
+      const lines = servers.map((server) => {
+        const marks = [
+          server.enabled ? "" : "已停用",
+          server.state === "ready" ? "" : server.state,
+          `${server.toolCount} 工具`,
+        ].filter(Boolean);
+        return `- ${server.name}（${marks.join("、")}）${server.target.slice(0, 80)}`;
+      });
+      await reply(
+        event,
+        [`共 ${servers.length} 个 MCP 服务器：`, ...lines].join("\n"),
       );
     },
   });
