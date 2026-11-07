@@ -1,5 +1,5 @@
 import type { AIUsageRecordSummary, MessageEvent } from "mioku";
-import { getService } from "mioku";
+import { getPluginRuntimeState, getService } from "mioku";
 import { McpService } from "mioku-service-mcp";
 import type { AgentHost } from "../types";
 import type { SessionPlanItem } from "../db";
@@ -853,6 +853,113 @@ export function registerCommands(host: AgentHost): void {
       await reply(
         event,
         [`共 ${servers.length} 个 MCP 服务器：`, ...lines].join("\n"),
+      );
+    },
+  });
+  ctx.command({
+    name: "agent-memory",
+    match: /^\.?agent\s+memory(?:\s+([\s\S]*))?$/i,
+    prefixes: false,
+    permission: "master",
+    description: "查看/检索/清理长期记忆",
+    usage: [
+      ".agent memory               状态 + 最近记忆",
+      ".agent memory search <词>   字面搜索记忆",
+      ".agent memory forget <id>   删除一条记忆",
+      ".agent memory clear        清空全部长期记忆",
+      ".agent memory group        列出可查的群聊",
+    ].join("\n"),
+    handler: async ({ event, match }) => {
+      const userId = await requireUser(host, event);
+      if (!userId) return;
+      const memory = host.memory;
+      if (!memory) {
+        await reply(event, "长期记忆未启用（缺少 vector 服务？）");
+        return;
+      }
+      const args = String(match?.[1] ?? "").trim();
+      const [action, ...rest] = args.split(/\s+/).filter(Boolean);
+      const arg = rest.join(" ").trim();
+
+      if (!action) {
+        const status = memory.status(userId);
+        const items = memory.list(userId, 8);
+        const lines = [
+          "长期记忆：",
+          `条数：${status.items}｜语义索引：${status.vectorReady ? "就绪" : "未就绪（只走关键词）"}`,
+          status.lastAt ? `最近更新：${formatTime(status.lastAt)}` : "还没有任何记忆",
+        ];
+        if (items.length > 0) {
+          lines.push("最近：");
+          for (const item of items) {
+            lines.push(
+              `#${item.id} [${item.kind}] ${item.text.slice(0, 120)}`,
+            );
+          }
+        }
+        await reply(event, lines.join("\n"));
+        return;
+      }
+
+      if (action === "search") {
+        if (!arg) {
+          await reply(event, "用法：.agent memory search <关键词>");
+          return;
+        }
+        const result = await memory.recall(userId, { query: arg, scope: "memory" });
+        await reply(event, result || "没查到相关记忆。");
+        return;
+      }
+
+      if (action === "forget") {
+        const id = Number(arg);
+        if (!Number.isFinite(id) || id <= 0) {
+          await reply(event, "用法：.agent memory forget <id>");
+          return;
+        }
+        const ok = await memory.forget(userId, id);
+        await reply(event, ok ? `已删除记忆 #${id}` : `没有找到记忆 #${id}`);
+        return;
+      }
+
+      if (action === "clear") {
+        const count = await memory.clear(userId);
+        await reply(event, `已清空 ${count} 条长期记忆。`);
+        return;
+      }
+
+      if (action === "group") {
+        const state = getPluginRuntimeState<{
+          memory?: { listGroups(): Array<{ groupId: string; groupName?: string; items: number }> };
+        }>("chat");
+        const groups = state.memory?.listGroups() ?? [];
+        if (groups.length === 0) {
+          await reply(event, "chat 插件未启用记忆，或还没有群聊记录。");
+          return;
+        }
+        await reply(
+          event,
+          [
+            "可查的群聊：",
+            ...groups.map(
+              (group) =>
+                `- ${group.groupName ?? "(未命名)"}（${group.groupId}，${group.items} 条记忆）`,
+            ),
+          ].join("\n"),
+        );
+        return;
+      }
+
+      await reply(
+        event,
+        [
+          "用法：",
+          ".agent memory               状态 + 最近记忆",
+          ".agent memory search <词>   字面搜索记忆",
+          ".agent memory forget <id>   删除一条记忆",
+          ".agent memory clear        清空全部长期记忆",
+          ".agent memory group        列出可查的群聊",
+        ].join("\n"),
       );
     },
   });

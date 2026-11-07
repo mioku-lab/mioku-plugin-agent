@@ -19,6 +19,7 @@ import { createViewImageTool } from "./view-image";
 import { createWebFetchTool, createWebSearchTool } from "./web";
 import { createTodoTool } from "./todo";
 import { createSkillTool } from "./skill";
+import { createMemoryTools } from "./memory";
 import {
   isAutoReviewMode,
   isQuietMode,
@@ -227,7 +228,14 @@ export function buildTurnTools(
   const mcp = buildMcpSection(host, options, policy, resolved?.isMultimodal === true);
   tools.push(...mcp.tools);
 
-  // TODO(memory): hybrid retrieval (vector + BM25 + rerank) via the shared knowledge-base service.
+  // 长期记忆工具：由 memory 运行时自己判断开关，没装就不出现
+  tools.push(
+    ...createMemoryTools(
+      host,
+      options.userId,
+      host.sessions.sessionId(options.userId),
+    ),
+  );
 
   return {
     tools: tools.map((tool) => ({

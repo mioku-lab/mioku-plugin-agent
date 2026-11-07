@@ -10,6 +10,8 @@ import type { SessionManager } from "./core/session";
 import type { EmotionManager } from "./core/emotion";
 import type { SkillRuntime } from "./core/skill-runtime";
 import type { ApprovalManager } from "./tools/approval";
+import type { MemoryRuntime } from "./memory";
+import type { AgentMemoryConfig } from "./memory/types";
 
 export type AgentPermissionLevel =
   | "read-only"
@@ -132,6 +134,9 @@ export interface AgentHost {
   sessions: SessionManager;
   emotions: EmotionManager;
   skills: SkillRuntime;
+  /** 长期记忆；vector 服务缺失时仍可用（退化为关键词） */
+  memory?: MemoryRuntime;
+  getMemory(): AgentMemoryConfig;
   getBase(): AgentBaseConfig;
   getSettings(): AgentSettingsConfig;
   getChatShared(): Promise<ChatSharedConfig>;

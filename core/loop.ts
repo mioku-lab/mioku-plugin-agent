@@ -257,6 +257,29 @@ function steeringContent(
   return [{ type: "text", text: `${notice}\n${firstText}` }, ...rest];
 }
 
+/** 把记忆块插在 [User message] 头部之后、正文之前；多模态时追加一个文本段 */
+function withMemoryBlock(
+  content: string | MultimodalContentItem[],
+  block: string,
+): string | MultimodalContentItem[] {
+  if (!block) return content;
+  if (typeof content === "string") {
+    const newline = content.indexOf("\n");
+    if (content.startsWith("[User message]") && newline > 0) {
+      return `${content.slice(0, newline)}\n${block}\n${content.slice(newline + 1)}`;
+    }
+    return `${block}\n\n${content}`;
+  }
+  const [first, ...rest] = content;
+  if (first && first.type === "text") {
+    return [
+      { type: "text", text: `${first.text ?? ""}\n${block}` },
+      ...rest,
+    ];
+  }
+  return [{ type: "text", text: block }, ...content];
+}
+
 function withSkillInjections(
   content: string | MultimodalContentItem[],
   injections: readonly string[],
@@ -407,6 +430,14 @@ async function executeTurn(
       }),
     });
 
+    // 长期记忆：放 user 消息里，system 前缀保持稳定，前缀缓存不会被记忆打散
+    const memoryBlock = host.memory && host.getMemory().enabled
+      ? await host.memory.buildContext(userId, input.text).catch((err) => {
+          host.logger.debug(`[agent] 记忆注入失败：${err}`);
+          return "";
+        })
+      : "";
+
     const messages: AgentChatMessage[] = [
       { role: "system", content: systemPrompt },
     ];
@@ -421,9 +452,12 @@ async function executeTurn(
     }
     messages.push({
       role: "user",
-      content: withSkillInjections(
-        input.content,
-        host.skills.takeInjections(userId),
+      content: withMemoryBlock(
+        withSkillInjections(
+          input.content,
+          host.skills.takeInjections(userId),
+        ),
+        memoryBlock,
       ),
     });
     host.sessions.append(userId, "user", input.text);

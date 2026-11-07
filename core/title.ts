@@ -1,4 +1,5 @@
 import type { AgentHost } from "../types";
+import { WORKING_MAX_TOKENS } from "./model";
 
 const TITLE_MAX_CHARS = 40;
 const TITLE_MAX_MESSAGES = 20;
@@ -41,6 +42,7 @@ export async function generateSessionTitle(
         { role: "user", content: transcript },
       ],
       temperature: 0.3,
+      max_tokens: WORKING_MAX_TOKENS,
     });
     const title = (response.content ?? "").trim().replace(/^["'#\s]+|["'\s]+$/g, "");
     if (!title) return fallback;

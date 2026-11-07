@@ -3,6 +3,8 @@ import type { ResolvedModel } from "../types";
 
 const OVERRIDE_INSTANCE_PREFIX = "__agent_override_";
 
+export const WORKING_MAX_TOKENS = 40_960;
+
 export interface ModelOverride {
   /** 覆盖模型的全 id（providerId/modelId） */
   key: string;
@@ -47,10 +49,6 @@ function overrideInstanceName(providerId: string, modelId: string): string {
   return `${OVERRIDE_INSTANCE_PREFIX}${slug}`;
 }
 
-/**
- * 覆盖模型必须跑在它自己的提供商上：实例固定绑定 provider，只改 model 会把别的
- * 提供商的模型名发给主提供商的 client。优先复用现成实例，否则建一个隐藏实例。
- */
 export async function prepareModelOverride(
   aiService: AIService,
   fullId: string,

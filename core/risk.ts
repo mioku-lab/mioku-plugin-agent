@@ -1,4 +1,5 @@
 import type { AgentHost } from "../types";
+import { WORKING_MAX_TOKENS } from "./model";
 import { extractJsonObject } from "../utils/json";
 
 export interface RiskVerdict {
@@ -37,7 +38,7 @@ export async function assessCommandRisk(
         },
       ],
       temperature: 0,
-      max_tokens: 200,
+      max_tokens: WORKING_MAX_TOKENS,
     });
     const parsed = extractJsonObject<{ dangerous?: unknown; reason?: unknown }>(
       response.content || "",

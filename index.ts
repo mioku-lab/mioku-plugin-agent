@@ -1,4 +1,10 @@
-import { definePlugin, getService, Services } from "mioku";
+import {
+  definePlugin,
+  ensureDataDir,
+  getPluginRuntimeState,
+  getService,
+  Services,
+} from "mioku";
 import type { MiokuContext } from "mioku";
 import { initDatabase } from "./db";
 import { SessionManager } from "./core/session";
@@ -9,6 +15,10 @@ import { readChatSharedConfig } from "./core/chat-config";
 import { registerAgentPlatforms } from "./platforms";
 import { registerCommands } from "./commands";
 import { mergeAgentConfig } from "./utils/config";
+import { MemoryRuntime } from "./memory";
+import { MEMORY_CONFIG } from "./configs/memory";
+import { VectorService } from "mioku-service-vector";
+import type { AgentMemoryConfig, GroupMemoryApi } from "./memory/types";
 import { workspaceRootFor } from "./tools/perm";
 import {
   prepareModelOverride,
@@ -57,6 +67,7 @@ export default definePlugin({
         "skills",
         SKILLS_STATE_CONFIG,
       );
+      await configService.registerConfig("agent", "memory", MEMORY_CONFIG);
     }
 
     let cachedBase: AgentBaseConfig = mergeAgentConfig(
@@ -70,6 +81,10 @@ export default definePlugin({
     let cachedSkillsState: SkillsStateConfig = mergeAgentConfig(
       SKILLS_STATE_CONFIG,
       (await configService?.getConfig("agent", "skills")) ?? {},
+    );
+    let cachedMemory: AgentMemoryConfig = mergeAgentConfig(
+      MEMORY_CONFIG,
+      (await configService?.getConfig("agent", "memory")) ?? {},
     );
     if (!Array.isArray(cachedBase.access.users)) cachedBase.access.users = [];
     if (!Array.isArray(cachedSkillsState.disabled)) {
@@ -119,6 +134,12 @@ export default definePlugin({
         cachedSkillsState.disabled = [];
       }
     };
+    const refreshMemory = async () => {
+      cachedMemory = mergeAgentConfig(
+        MEMORY_CONFIG,
+        (await configService?.getConfig("agent", "memory")) ?? {},
+      );
+    };
     await refreshOverride();
     if (configService) {
       configService.onConfigChange("agent", "base", () =>
@@ -136,6 +157,11 @@ export default definePlugin({
           ctx.logger.error(`刷新 agent/skills 缓存失败: ${err}`),
         ),
       );
+      configService.onConfigChange("agent", "memory", () =>
+        refreshMemory().catch((err) =>
+          ctx.logger.error(`刷新 agent/memory 缓存失败: ${err}`),
+        ),
+      );
     }
 
     const db = await initDatabase();
@@ -144,6 +170,21 @@ export default definePlugin({
     const emotions = new EmotionManager((userId, emotion) =>
       sessions.setEmotion(userId, emotion),
     );
+    const vectors = getService(ctx, VectorService);
+    const memory = new MemoryRuntime({
+      dataDir: ensureDataDir("agent"),
+      getConfig: () => cachedMemory,
+      getVectors: () => vectors,
+      getGroupMemory: () => {
+        const state = getPluginRuntimeState<{ memory?: GroupMemoryApi }>("chat");
+        return state.memory;
+      },
+      logger: ctx.logger,
+    });
+    void memory.init().catch((err) => {
+      ctx.logger.warn(`agent 长期记忆初始化失败：${err}`);
+    });
+
     const skills = new SkillRuntime({
       getConfig: () => cachedSettings.skills,
       getDisabled: () => cachedSkillsState.disabled,
@@ -167,6 +208,8 @@ export default definePlugin({
       sessions,
       emotions,
       skills,
+      memory,
+      getMemory: () => cachedMemory,
       getBase: () => cachedBase,
       getSettings: () => cachedSettings,
       getChatShared: () => readChatSharedConfig(configService),
@@ -215,6 +258,7 @@ export default definePlugin({
     return () => {
       disposePlatforms();
       approvals.dispose();
+      memory.dispose();
       db.close();
       ctx.logger.info("agent 插件已卸载");
     };

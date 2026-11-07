@@ -29,8 +29,10 @@
 - **运行日志**：每轮固定输出 turn start / turn done（轮次、工具数、耗时）；`debug` 打开后额外输出完整 system prompt、原始回复、推理与工具调用明细
 - **缓存友好**：单条 system 提示词按「变化频率」排序（人设/风格/规则/工具 → 环境/情绪/目标/计划），时间只精确到小时且情绪不再自动刷新；user 消息只保留正文、`message_id` 与媒体清单
 - **自动上下文压缩**：超过阈值时用工作模型把较早对话压缩为摘要
-- **数据收集**：运行记录、工具调用明细落盘 `data/agent/agent.db`；token 用量通过 AI 服务 usage 上报（source=agent）
-- **TODO**：长期记忆/知识库（vector + BM25 + rerank 混合检索，规划为独立 service）
+- **长期记忆**：跨会话保留「关于这个人 / 这台机器 / 这个项目」的事实。写入有两条路：模型自己调 `memory` 工具记（主路径，零额外调用），以及压缩历史时**顺带**产出（复用那一次模型调用，不额外发请求）。读取时把命中的记忆与历史会话摘要拼进 **user 消息尾部**，system 提示词保持稳定，前缀缓存不受影响；检索超时（默认 250ms）就不注入
+- **资料查找**：`recall` 工具可以查长期记忆、历史会话摘要（能定位到会话 id），以及 chat 插件里的群聊记录（chat 未安装时自动不可用）
+- **数据收集**：运行记录、工具调用明细落盘 `data/agent/agent.db`；长期记忆独立落盘 `data/agent/memory.db`（清会话不丢记忆，删记忆不动会话）；token 用量通过 AI 服务 usage 上报（source=agent）
+- **记忆保留期**：默认 3 个月，按 `memory.retentionMonths` 调整；每人上限 `memory.maxPerUser`，超出按「重要性低、时间旧」淘汰
 
 ## 触发范围
 
@@ -53,6 +55,11 @@
 | `.agent reset`                                                   | 清空当前会话上下文                                                            | master |
 | `.agent stop`                                                    | 停止当前正在运行的会话：中止模型请求、拒绝待审批命令、丢弃排队消息                                    | master |
 | `.agent clear` / `.agent clear confirm`                          | 清除该用户全部保存会话（含归档）及其消息/运行记录，需二次确认（60 秒内有效）                             | master |
+| `.agent memory`                                                 | 查看长期记忆状态与最近 8 条                                                       | master |
+| `.agent memory search <词>`                                      | 在长期记忆里检索                                                            | master |
+| `.agent memory forget <id>`                                     | 删除一条长期记忆                                                            | master |
+| `.agent memory clear`                                           | 清空自己的全部长期记忆                                                          | master |
+| `.agent memory group`                                           | 列出 chat 插件里可查的群聊                                                       | master |
 | `.agent status`                                                  | 会话、权限、模型/情绪、token 速度/用量/上下文占用（读自 AI 服务 usage 记录）、目标/计划与待审批项          | master |
 | `.agent skill` / `.agent skill list`                             | 列出全部技能（标注「仅手动」与「已加载」）与扫描根                                            | master |
 | `.agent skill info <名称>`                                         | 技能详情：来源根、目录、调用策略、附带文件数与环境要求                                          | master |
