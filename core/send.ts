@@ -30,6 +30,8 @@ export class TurnSender {
   private streamBuffer = "";
   private thinkFilter = createThinkTagStreamFilter();
   private quoteId: string | null = null;
+  // 增量可能并发到达，串行化以免重复带引用和乱序发送
+  private queue: Promise<void> = Promise.resolve();
   streamedText = "";
   sentCount = 0;
 
@@ -39,6 +41,12 @@ export class TurnSender {
     private userId: string,
     private enableScreenshot: boolean,
   ) {}
+
+  private enqueue(task: () => Promise<void>): Promise<void> {
+    const next = this.queue.then(task);
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
 
   /** 当前待用的引用段：只有本轮的**第一条**消息带引用，发送成功后才消费掉。 */
   private quoteSegments(): MessageSegment[] {
@@ -96,14 +104,20 @@ export class TurnSender {
   }
 
   async sendText(text: string): Promise<void> {
+    return this.enqueue(() => this.sendTextNow(text));
+  }
+
+  private async sendTextNow(text: string): Promise<void> {
     for (const unit of splitOutgoingUnits(text)) {
       await this.deliverUnit(unit);
     }
   }
 
   async onDelta(delta: string): Promise<void> {
-    this.streamBuffer += this.thinkFilter.push(delta, false);
-    await this.flush(false);
+    return this.enqueue(async () => {
+      this.streamBuffer += this.thinkFilter.push(delta, false);
+      await this.flush(false);
+    });
   }
 
   private async flush(force: boolean): Promise<void> {
@@ -122,10 +136,12 @@ export class TurnSender {
   }
 
   async finishStream(fullText: string): Promise<void> {
-    this.streamBuffer += this.thinkFilter.push("", true);
-    await this.flush(true);
-    if (this.sentCount === 0 && fullText.trim()) {
-      await this.sendText(fullText);
-    }
+    return this.enqueue(async () => {
+      this.streamBuffer += this.thinkFilter.push("", true);
+      await this.flush(true);
+      if (this.sentCount === 0 && fullText.trim()) {
+        await this.sendTextNow(fullText);
+      }
+    });
   }
 }
