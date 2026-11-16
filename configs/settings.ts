@@ -45,6 +45,11 @@ export const SETTINGS_CONFIG: AgentSettingsConfig = {
     enabled: true,
     maxTools: 48,
   },
+  plugins: {
+    enabled: true,
+    maxTools: 48,
+    ttlMs: 60 * 60_000,
+  },
   dataCollection: {
     enabled: true,
   },

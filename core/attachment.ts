@@ -1,5 +1,9 @@
 import * as fsp from "node:fs/promises";
+import * as path from "node:path";
 import type { Bot, MessageSegment, MessageTarget, MiokuContext } from "mioku";
+
+/** 路径发送失败后走 base64 的体积上限，避免把整台机器读进内存 */
+const BASE64_FALLBACK_MAX_BYTES = 64 * 1024 * 1024;
 
 export function isLocalFilePath(value: string): boolean {
   return value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value);
@@ -39,12 +43,40 @@ export async function sendImageSource(
   }
 }
 
+/** 先按路径发送；bot 与文件不在同一台机器时退化为 base64 */
 export async function sendLocalFile(
   ctx: MiokuContext,
   bot: Bot,
   target: MessageTarget,
   filePath: string,
   name: string,
-): Promise<void> {
-  await bot.sendMessage(target, [ctx.segment.file(filePath, { name })]);
+): Promise<boolean> {
+  const displayName = name || path.basename(filePath);
+  try {
+    await bot.sendMessage(target, [
+      ctx.segment.file(filePath, { name: displayName }),
+    ]);
+    return true;
+  } catch (err) {
+    if (!isLocalFilePath(filePath)) throw err;
+    ctx.logger.debug(
+      `[agent] file path send failed, retrying as base64: ${err}`,
+    );
+  }
+
+  const stat = await fsp.stat(filePath);
+  if (stat.size > BASE64_FALLBACK_MAX_BYTES) {
+    throw new Error(
+      `文件 ${displayName} 有 ${(stat.size / 1024 / 1024).toFixed(1)}MB，超过 base64 兜底上限 ${BASE64_FALLBACK_MAX_BYTES / 1024 / 1024}MB`,
+    );
+  }
+  const buffer = await fsp.readFile(filePath);
+  try {
+    await bot.sendMessage(target, [
+      ctx.segment.file(buffer, { name: displayName }),
+    ]);
+    return true;
+  } catch (err) {
+    throw new Error(`文件发送失败：路径发送失败，base64 发送也失败（${err}）`);
+  }
 }

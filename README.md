@@ -15,7 +15,9 @@
 - **个人工作区**：每个「适配器 + 用户」独立工作区，默认 `data/agent/workspace/<适配器>_<用户id>`（openid 平台同样隔离）
 - **聊天内审批**：非 full 权限档下 bash 命令需 `.agent approve` 批准（不带 id 时处理该用户最近一次请求）；每条命令都必须带 `purpose`，审批与执行告知都会带上用途
 - **操作合并转发**（仅 `full`）：命令、写入、编辑不再逐条推送，而是攒到本轮结束、在最终回复**之前**合并成一条合并转发消息（卡片来源「Agent 执行记录」，外显小字是操作条数与用户请求摘要，总摘要是各类操作计数与失败数；首节点为简介，其余节点按时间顺序记录每条命令/文件改动，含用途、耗时与失败输出）。适配器不支持转发时自动降级为普通文本消息。`read`/`glob`/`grep`/联网/看图等只读操作不记录。`auto` 不合并，仍逐条即时推送
-- **工具面**：read / write / edit / glob / grep / bash / view_image / send_file / send_image / web_search (SearXNG) / web_fetch / todo_write / skill / MCP 工具（`mcp__*` 与 `mcp_call`）
+- **工具面**：read / write / edit / glob / grep / bash / view_image / send_file / send_image / web_search (SearXNG) / web_fetch / todo_write / skill / plugin_skill / MCP 工具（`mcp__*` 与 `mcp_call`）
+- **插件能力（AISkill）**：把其他 mioku 插件注册到 AI 服务的技能交给模型按需调用。系统提示词常驻技能目录；模型用 `plugin_skill`（`list` / `load` / `unload`）加载某个插件的工具，加载后工具以 `<技能名>-<工具名>` 出现在下一轮迭代，可继续在**同一轮**里调用。默认开启，`plugins.enabled` 可关闭，`plugins.maxTools` 限制同时加载的工具数（默认 48），`plugins.ttlMs` 控制加载有效期（默认 1 小时）；权限按 `AISkill.permission` 过滤（master / admin / member）
+- **本地文件发送**：`send_file` 先按路径发送；路径发送失败（bot 与文件不在同一台机器、适配器只接受 base64）时自动读取文件改发 `base64://`，超过 64MB 拒绝读取并返回明确错误
 - **技能（Agent Skills）**：直接用 Codex / Claude Code 那套 `SKILL.md` 技能包，不需要转换格式。按三级渐进披露工作——**元数据**（name + description）常驻系统提示词的 `<available_skills>` 目录；命中任务时模型调用 `skill` 工具取回正文（`<skill_content>`）；技能自带的 `references/` `scripts/` `assets/` 由 `read` / `glob` / `grep` / `bash` 按需使用。扫描五个标准技能根，**开箱即用**：`.agents/skills`(100) → `.claude/skills`(200) → 自定义根(300) → `~/.agents/skills`(400) → `~/.claude/skills`(500) → `~/.codex/skills`(600)，靠前的同名技能获胜。`npx skills add` 装的、Claude Code / Codex 已经在用的技能都能被直接识别。frontmatter 以 [agentskills.io 规范](https://agentskills.io/specification) 的六个字段为准（`name` / `description` / `license` / `compatibility` / `metadata` / `allowed-tools`），另外识别 Claude Code 的调用控制字段 `disable-model-invocation` 与 `user-invocable`；其余字段只告警不报错，所以别家的扩展技能也装得上。目录每轮按 mtime 增量重扫（默认 2 秒 TTL），WebUI 装完**不重启**下一轮即可用
 - **MCP（Model Context Protocol）**：接入外部 MCP 服务器，把它们的工具交给模型。stdio / Streamable HTTP / SSE 三种传输；工具以 `mcp__<服务器>__<工具>` 命名进工具表，连接、掉线重连与工具目录热更新由 `mioku-service-mcp` 服务负责。数量超预算的工具不丢弃，而是进系统提示词的目录段并保留 `mcp_call` 兜底入口（调用失败时回吐 input schema 让模型自纠）。`read-only` / `workspace-write` 档不注入 MCP 工具；服务器可按需选择「每次审批 / 执行告知 / 静默执行」，`yolo` 档一律不审批也不通知。MCP 服务未安装时插件照常工作，只是没有 MCP 工具
 - **附件自动下载**：用户发来的图片/文件/音视频统一按文件自动落到 `download/<今天日期>/`，**保留原始文件名与后缀**（`file_name` → segment 的 `file` → `path` → URL 文件名，缺后缀才用 content-type 补）；user 消息里带 `message_id`、`name` 和 `[file://路径]`，图片额外作为图片内容附加给模型。文件消息只有 `file_id` 时按平台分支解析下载地址，见下
@@ -60,7 +62,7 @@
 | `.agent memory forget <id>`                                     | 删除一条长期记忆                                                            | master |
 | `.agent memory clear`                                           | 清空自己的全部长期记忆                                                          | master |
 | `.agent memory group`                                           | 列出 chat 插件里可查的群聊                                                       | master |
-| `.agent status`                                                  | 会话、权限、模型/情绪、token 速度/用量/上下文占用（读自 AI 服务 usage 记录）、目标/计划与待审批项          | master |
+| `.agent status`                                                  | 以合并转发发送状态：会话、权限、模型/情绪、token 速度/用量/上下文占用（读自 AI 服务 usage 记录）、目标/计划，以及运行中的会话、当前工具、运行中命令（PID/用途/目录/耗时）、最近命令与待审批项；适配器不支持转发时退化为文本 | master |
 | `.agent skill` / `.agent skill list`                             | 列出全部技能（标注「仅手动」与「已加载」）与扫描根                                            | master |
 | `.agent skill info <名称>`                                         | 技能详情：来源根、目录、调用策略、附带文件数与环境要求                                          | master |
 | `.agent skill use <名称>`                                          | 显式加载技能，正文在下一条消息注入；对 `disable-model-invocation` 的技能这是唯一入口            | master |

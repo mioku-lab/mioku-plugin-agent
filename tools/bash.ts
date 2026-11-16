@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import type { AITool } from "mioku";
 import type { AgentPermissionLevel, BashConfig } from "../types";
+import type { CommandRuntime } from "../core/runtime-status";
 import type { ApprovalManager } from "./approval";
 import type { FsPolicy } from "./perm";
 import { bashRequiresApproval } from "./perm";
@@ -59,6 +60,12 @@ interface BashToolDeps {
     dangerous: boolean;
     reason: string;
   }>;
+  /** 登记正在运行的命令，供 .agent status 查询 */
+  trackCommand?: (info: {
+    command: string;
+    purpose: string;
+    cwd: string;
+  }) => CommandRuntime;
 }
 
 interface ExecResult {
@@ -114,6 +121,7 @@ async function execShell(
   command: string,
   cwd: string,
   timeoutMs: number,
+  onSpawn?: (pid: number | undefined) => void,
 ): Promise<ExecResult> {
   fs.mkdirSync(cwd, { recursive: true });
   const proc = Bun.spawn(shellInvocation(command), {
@@ -122,6 +130,7 @@ async function execShell(
     stderr: "pipe",
     stdin: "ignore",
   });
+  onSpawn?.(proc.pid);
   let timedOut = false;
   const timer = setTimeout(
     () => {
@@ -248,34 +257,48 @@ export function createBashTool(deps: BashToolDeps): AITool {
         Math.floor(Number(args?.timeout_ms) || config.timeoutMs),
       );
       const startedAt = Date.now();
+      const tracked = deps.trackCommand?.({
+        command,
+        purpose,
+        cwd: policy.workspaceRoot,
+      });
+      let result: ExecResult;
       try {
-        const result = await execShell(
+        result = await execShell(
           command,
           policy.workspaceRoot,
           timeoutMs,
+          (pid) => tracked?.setPid(pid),
         );
-        reporter.record(notice, result, startedAt);
-        if (result.timedOut) {
-          return {
-            success: false,
-            error: `Command timed out after ${timeoutMs}ms and was killed.`,
-            stdout: result.stdout,
-            stderr: result.stderr,
-          };
-        }
+      } catch (err) {
+        const failed = { exitCode: null, timedOut: false, error: String(err) };
+        reporter.record(notice, failed, startedAt);
+        tracked?.finish(failed);
+        return { error: `Failed to execute command: ${err}` };
+      }
+
+      reporter.record(notice, result, startedAt);
+      tracked?.finish({
+        exitCode: result.exitCode,
+        timedOut: result.timedOut,
+        note:
+          result.exitCode === 0
+            ? undefined
+            : `${result.stderr || result.stdout}`.trim().slice(0, 160),
+      });
+      if (result.timedOut) {
         return {
-          exitCode: result.exitCode,
+          success: false,
+          error: `Command timed out after ${timeoutMs}ms and was killed.`,
           stdout: result.stdout,
           stderr: result.stderr,
         };
-      } catch (err) {
-        reporter.record(
-          notice,
-          { exitCode: null, timedOut: false, error: String(err) },
-          startedAt,
-        );
-        return { error: `Failed to execute command: ${err}` };
       }
+      return {
+        exitCode: result.exitCode,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      };
     },
   };
 }

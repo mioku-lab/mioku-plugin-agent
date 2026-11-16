@@ -5,7 +5,6 @@ import type {
   MultimodalContentItem,
   SessionToolDefinition,
 } from "mioku";
-import { UnsupportedCapabilityError } from "mioku";
 import type { AgentHost } from "../types";
 import { buildTurnTools } from "../tools";
 import { TurnSender } from "./send";
@@ -22,6 +21,8 @@ import type { AgentPlatform } from "../platforms/types";
 import { describeImageUrls, extractMedia, formatMediaNote } from "./media";
 import { downloadMediaItems, readImageDataUrl } from "./download";
 import { TurnActivity } from "./activity";
+import { beginTurn, type TurnStatus } from "./runtime-status";
+import { sendForwardWithFallback } from "./forward";
 import {
   normalizePermissionLevel,
   batchesActivity,
@@ -329,10 +330,17 @@ async function executeTurn(
   const runId = settings.dataCollection.enabled
     ? host.db.startRun(session.sessionId, userId, resolved.model)
     : 0;
+  const role = host.role(sendUserId);
+  const turnRuntime = beginTurn(userId, {
+    sessionId: session.sessionId,
+    model: resolved.model,
+    level,
+  });
   const startedAt = Date.now();
   let iterations = 0;
   let toolCallCount = 0;
   let status: "ok" | "error" = "ok";
+  let turnStatus: TurnStatus = "ok";
   let errorText = "";
   activity.setSubject(input.text);
 
@@ -382,21 +390,27 @@ async function executeTurn(
     const sessionRow = host.sessions.get(userId);
     const priorHistory = host.sessions.history(sessionRow);
 
-    const { tools, webSearchState, mcpCatalog, mcpServers, mcpHasCallTool } =
-      buildTurnTools(host, {
-        userId,
-        sendUserId,
-        bot,
-        runId,
-        reporter,
-        activity,
-        describeImages: (urls) => describeImageUrls(host, urls),
-      });
-    const guardedTools = guardWebSearch(
-      tools,
-      webSearchState,
-      settings.webSearch.maxSearchCount,
-    );
+    const turnTools = buildTurnTools(host, {
+      userId,
+      sendUserId,
+      bot,
+      event,
+      sessionId: sessionRow.sessionId,
+      role,
+      runId,
+      reporter,
+      activity,
+      runtime: turnRuntime,
+      describeImages: (urls) => describeImageUrls(host, urls),
+    });
+    const executableTools = (): SessionToolDefinition[] =>
+      guardWebSearch(
+        turnTools.executable(),
+        turnTools.webSearchState,
+        settings.webSearch.maxSearchCount,
+      );
+    const toolNames = turnTools.tools.map((item) => item.name);
+    const { mcpCatalog, mcpServers, mcpHasCallTool } = turnTools;
 
     const policy: FsPolicy = {
       level,
@@ -418,11 +432,12 @@ async function executeTurn(
       policy,
       currentEmotion,
       emotion: shared.emotion,
-      toolNames: guardedTools.map((item) => item.name),
+      toolNames,
       goal: sessionRow.goal,
       plan: sessionRow.plan,
       skillCatalog,
       loadedSkills,
+      pluginSection: turnTools.pluginSection,
       mcpSection: buildMcpSection({
         servers: mcpServers,
         catalogOnly: mcpCatalog,
@@ -496,7 +511,7 @@ async function executeTurn(
         temperature: settings.temperature,
         maxIterations: settings.maxIterations,
         stream: settings.stream,
-        executableToolsProvider: () => guardedTools,
+        executableToolsProvider: executableTools,
         steeringProvider: () => steeringMessages(host, userId, queue),
         abortSignal,
         onTextDelta:
@@ -513,6 +528,7 @@ async function executeTurn(
     toolCallCount = response.allToolCalls?.length ?? 0;
 
     if (response.stopped) {
+      turnStatus = "stopped";
       host.logger.info(
         `[agent] turn stopped by user | user=${userId} iterations=${iterations}`,
       );
@@ -568,6 +584,7 @@ async function executeTurn(
     );
   } catch (err) {
     status = "error";
+    turnStatus = "error";
     errorText = String(err);
     host.logger.error(`[agent] turn failed: ${err}`);
     await flushActivity(host, activity, bot, sendUserId, event);
@@ -578,6 +595,8 @@ async function executeTurn(
       `Agent 处理出错：${errorText.slice(0, 300)}`,
     );
   } finally {
+    turnRuntime.setOperations(activity.total);
+    turnRuntime.end(turnStatus, { iterations });
     if (runId > 0) {
       host.db.finishRun(
         runId,
@@ -647,21 +666,19 @@ async function flushActivity(
   const selfId = String(event.self_id || bot.bot_id || userId);
   const nickname = bot.nickname ?? "Agent";
   const nodes = activity.buildNodes(host.ctx, selfId, nickname);
-  try {
-    await bot.sendForward(target, nodes, activity.buildDisplay());
+  const delivery = await sendForwardWithFallback({
+    ctx: host.ctx,
+    bot,
+    target,
+    nodes,
+    display: activity.buildDisplay(),
+    fallback: activity.buildFallbackSegments(host.ctx),
+    label: "操作记录",
+  });
+  if (delivery === "forward") {
     host.logger.info(
       `[agent] activity digest sent | user=${userId} nodes=${nodes.length}`,
     );
-    return;
-  } catch (err) {
-    if (!(err instanceof UnsupportedCapabilityError)) {
-      host.logger.warn(`[agent] forward digest failed, falling back: ${err}`);
-    }
-  }
-  try {
-    await bot.sendMessage(target, activity.buildFallbackSegments(host.ctx));
-  } catch (err) {
-    host.logger.warn(`[agent] activity digest fallback failed: ${err}`);
   }
 }
 

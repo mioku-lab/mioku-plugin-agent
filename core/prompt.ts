@@ -85,6 +85,8 @@ export interface SystemPromptOptions {
   loadedSkills?: string;
   /** MCP 服务器与目录段（稳定区） */
   mcpSection?: string;
+  /** 其他插件的 AISkill 目录段（稳定区） */
+  pluginSection?: string;
 }
 
 export function buildSystemPrompt(options: SystemPromptOptions): string {
@@ -102,6 +104,7 @@ export function buildSystemPrompt(options: SystemPromptOptions): string {
     skillCatalog,
     loadedSkills,
     mcpSection,
+    pluginSection,
   } = options;
   const sections: string[] = [];
 
@@ -181,6 +184,7 @@ export function buildSystemPrompt(options: SystemPromptOptions): string {
 
   // 技能段与 MCP 段属稳定区，放环境之前以保住前缀缓存
   if (skillCatalog?.trim()) sections.push(skillCatalog.trim());
+  if (pluginSection?.trim()) sections.push(pluginSection.trim());
   if (mcpSection?.trim()) sections.push(mcpSection.trim());
 
   sections.push(

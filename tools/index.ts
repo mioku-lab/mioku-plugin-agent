@@ -1,4 +1,10 @@
-import type { AITool, Bot, SessionToolDefinition } from "mioku";
+import type {
+  AITool,
+  Bot,
+  MessageEvent,
+  SessionToolDefinition,
+  SkillPermissionRole,
+} from "mioku";
 import { getService, TOOL_RESULT_FOLLOWUP_KEY } from "mioku";
 import { McpService } from "mioku-service-mcp";
 import type { McpServerStatus, McpToolInfo } from "mioku-service-mcp";
@@ -20,6 +26,7 @@ import { createWebFetchTool, createWebSearchTool } from "./web";
 import { createTodoTool } from "./todo";
 import { createSkillTool } from "./skill";
 import { createMemoryTools } from "./memory";
+import { createPluginSkillTool } from "./plugin";
 import {
   isAutoReviewMode,
   isQuietMode,
@@ -28,6 +35,9 @@ import {
 } from "./perm";
 import { describeImageFile } from "../core/media";
 import { assessCommandRisk } from "../core/risk";
+import { beginCommand, type TurnRuntime } from "../core/runtime-status";
+import type { PluginToolContext } from "../core/plugin-runtime";
+import { buildPluginCatalogSection } from "../core/plugin-prompt";
 import {
   buildMcpTools,
   mcpImageDir,
@@ -42,15 +52,24 @@ export interface TurnToolOptions {
   /** 平台原始用户 id,用于发送消息 */
   sendUserId: string;
   bot: Bot | undefined;
+  event: MessageEvent;
+  sessionId: string;
+  role: SkillPermissionRole;
   runId: number;
   reporter: BashReporter;
   activity: TurnActivity;
+  runtime: TurnRuntime;
   /** 非多模态模型下把图片交给视觉模型转描述 */
   describeImages?: (urls: string[]) => Promise<string>;
 }
 
 export interface TurnTools {
+  /** 基础工具，供提示词与日志使用 */
   tools: SessionToolDefinition[];
+  /** 每次迭代重取：插件技能加载后新工具随之出现 */
+  executable: () => SessionToolDefinition[];
+  /** 插件能力目录段 */
+  pluginSection: string;
   webSearchState: { count: number };
   /** 没进工具表的 MCP 工具，交给系统提示词目录 */
   mcpCatalog: McpToolInfo[];
@@ -77,21 +96,34 @@ function resultSize(result: unknown): number {
   return JSON.stringify(visible).length;
 }
 
+function describeToolArgs(name: string, args: unknown): string | undefined {
+  const record = (args ?? {}) as Record<string, unknown>;
+  if (name === "bash") return String(record.command ?? "").slice(0, 160);
+  if (typeof record.file_path === "string") return record.file_path;
+  if (typeof record.name === "string") return record.name;
+  if (typeof record.command === "string") return record.command.slice(0, 160);
+  return undefined;
+}
+
 function wrapTool(
   tool: AITool,
   host: AgentHost,
   runId: number,
   activity: TurnActivity,
+  runtime?: TurnRuntime,
 ): AITool {
   const recording = host.getSettings().dataCollection.enabled && runId > 0;
   const tracking = tool.name !== "bash";
-  if (!recording && !tracking) return tool;
+  if (!recording && !tracking && !runtime) return tool;
   return {
     ...tool,
     handler: async (args) => {
       const startedAt = Date.now();
+      runtime?.beginTool(tool.name, describeToolArgs(tool.name, args));
+      let ok = false;
       try {
         const result = await tool.handler(args);
+        ok = !isToolError(result);
         if (recording) {
           host.db.recordToolCall(
             runId,
@@ -99,7 +131,7 @@ function wrapTool(
             args,
             resultSize(result),
             Date.now() - startedAt,
-            !isToolError(result),
+            ok,
           );
         }
         if (tracking) {
@@ -132,6 +164,8 @@ function wrapTool(
           );
         }
         throw err;
+      } finally {
+        runtime?.endTool(tool.name, ok, Date.now() - startedAt);
       }
     },
   };
@@ -149,6 +183,17 @@ export function buildTurnTools(
   };
   const webSearchState = { count: 0 };
   const resolved = host.resolveModel();
+  const pluginContext: PluginToolContext = {
+    ctx: host.ctx,
+    event: options.event,
+    rawEvent: options.event,
+    session_id: options.sessionId,
+    trigger_role: options.role,
+    isMultimodal: resolved?.isMultimodal === true,
+  };
+  const pluginSkills = settings.plugins.enabled
+    ? host.pluginRuntime.available(options.role)
+    : [];
 
   const fsDeps: FsToolDeps = { policy };
 
@@ -192,6 +237,7 @@ export function buildTurnTools(
         config: settings.bash,
         approvals: host.approvals,
         reporter: options.reporter,
+        trackCommand: (info) => beginCommand(options.userId, info),
         assessRisk: isAutoReviewMode(policy.level)
           ? (command, purpose) => assessCommandRisk(host, command, purpose)
           : undefined,
@@ -224,6 +270,15 @@ export function buildTurnTools(
       createSkillTool({ runtime: host.skills, scope: options.userId }),
     );
   }
+  if (pluginSkills.length > 0) {
+    tools.push(
+      createPluginSkillTool({
+        runtime: host.pluginRuntime,
+        scope: options.userId,
+        role: options.role,
+      }),
+    );
+  }
 
   const mcp = buildMcpSection(host, options, policy, resolved?.isMultimodal === true);
   tools.push(...mcp.tools);
@@ -237,11 +292,35 @@ export function buildTurnTools(
     ),
   );
 
+  const wrapped = tools.map((tool) => ({
+    name: tool.name,
+    tool: wrapTool(tool, host, options.runId, options.activity, options.runtime),
+  }));
+  const baseNames = new Set(wrapped.map((definition) => definition.name));
+
   return {
-    tools: tools.map((tool) => ({
-      name: tool.name,
-      tool: wrapTool(tool, host, options.runId, options.activity),
-    })),
+    tools: wrapped,
+    executable: () => {
+      if (!settings.plugins.enabled) return wrapped;
+      const extra = host.pluginRuntime
+        .tools(options.userId, pluginContext)
+        .filter((definition) => !baseNames.has(definition.name))
+        .map((definition) => ({
+          name: definition.name,
+          tool: wrapTool(
+            definition.tool,
+            host,
+            options.runId,
+            options.activity,
+            options.runtime,
+          ),
+        }));
+      return extra.length > 0 ? [...wrapped, ...extra] : wrapped;
+    },
+    pluginSection: buildPluginCatalogSection(
+      pluginSkills,
+      host.pluginRuntime.loadedNames(options.userId),
+    ),
     webSearchState,
     mcpCatalog: mcp.catalogOnly,
     mcpServers: mcp.servers,

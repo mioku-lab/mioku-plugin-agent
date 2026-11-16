@@ -5,11 +5,13 @@ import {
   getService,
   Services,
 } from "mioku";
-import type { MiokuContext } from "mioku";
+import type { MiokuContext, SkillPermissionRole } from "mioku";
 import { initDatabase } from "./db";
 import { SessionManager } from "./core/session";
 import { EmotionManager } from "./core/emotion";
 import { SkillRuntime } from "./core/skill-runtime";
+import { PluginRuntime } from "./core/plugin-runtime";
+import { disposeRuntimeStatus } from "./core/runtime-status";
 import { ApprovalManager } from "./tools/approval";
 import { readChatSharedConfig } from "./core/chat-config";
 import { registerAgentPlatforms } from "./platforms";
@@ -176,7 +178,9 @@ export default definePlugin({
       getConfig: () => cachedMemory,
       getVectors: () => vectors,
       getGroupMemory: () => {
-        const state = getPluginRuntimeState<{ memory?: GroupMemoryApi }>("chat");
+        const state = getPluginRuntimeState<{ memory?: GroupMemoryApi }>(
+          "chat",
+        );
         return state.memory;
       },
       logger: ctx.logger,
@@ -190,6 +194,35 @@ export default definePlugin({
       getDisabled: () => cachedSkillsState.disabled,
       logger: ctx.logger,
     });
+
+    const pluginRuntime = new PluginRuntime({
+      aiService,
+      getConfig: () => cachedSettings.plugins,
+      logger: ctx.logger,
+    });
+    const pluginSkillCleanup = setInterval(
+      () => pluginRuntime.cleanup(),
+      10 * 60_000,
+    );
+
+    const matchesId = (
+      list: readonly unknown[] | undefined,
+      target: string,
+    ): boolean =>
+      (list ?? []).some((item) => String(item ?? "").trim() === target);
+
+    const roleOf = (userId: string): SkillPermissionRole => {
+      const target = String(userId ?? "").trim();
+      if (!target) return "member";
+      if (matchesId(ctx.config.owners, target)) return "master";
+      if (
+        cachedBase.access.allowAdmins &&
+        matchesId(ctx.config.admins, target)
+      ) {
+        return "admin";
+      }
+      return "member";
+    };
 
     const resolveModel = (): ResolvedModel | null =>
       resolveAgentModel({
@@ -208,6 +241,7 @@ export default definePlugin({
       sessions,
       emotions,
       skills,
+      pluginRuntime,
       memory,
       getMemory: () => cachedMemory,
       getBase: () => cachedBase,
@@ -219,14 +253,10 @@ export default definePlugin({
       isAllowed: async (userId: string) => {
         const target = String(userId ?? "").trim();
         if (!target) return false;
-        const matches = (list: readonly unknown[] | undefined): boolean =>
-          (list ?? []).some((item) => String(item ?? "").trim() === target);
-        if (matches(ctx.config.owners)) return true;
-        if (cachedBase.access.allowAdmins && matches(ctx.config.admins)) {
-          return true;
-        }
+        if (roleOf(target) !== "member") return true;
         return normalizeIdList(cachedBase.access.users).includes(target);
       },
+      role: roleOf,
       updateBase: async (patch) => {
         if (configService) {
           await configService.updateConfig("agent", "base", patch);
@@ -258,6 +288,9 @@ export default definePlugin({
     return () => {
       disposePlatforms();
       approvals.dispose();
+      clearInterval(pluginSkillCleanup);
+      pluginRuntime.clear();
+      disposeRuntimeStatus();
       memory.dispose();
       db.close();
       ctx.logger.info("agent 插件已卸载");

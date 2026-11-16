@@ -4,11 +4,13 @@ import type {
   ConfigService,
   MiokuContext,
   ScreenshotService,
+  SkillPermissionRole,
 } from "mioku";
 import type { AgentDatabase } from "./db";
 import type { SessionManager } from "./core/session";
 import type { EmotionManager } from "./core/emotion";
 import type { SkillRuntime } from "./core/skill-runtime";
+import type { PluginRuntime } from "./core/plugin-runtime";
 import type { ApprovalManager } from "./tools/approval";
 import type { MemoryRuntime } from "./memory";
 import type { AgentMemoryConfig } from "./memory/types";
@@ -86,6 +88,15 @@ export interface McpAgentConfig {
   maxTools: number;
 }
 
+/** 其他插件注册到 AI 服务的 AISkill 工具，按需加载 */
+export interface PluginsConfig {
+  enabled: boolean;
+  /** 已加载的插件工具总数上限，防止挤掉内置工具 */
+  maxTools: number;
+  /** 加载有效期，毫秒 */
+  ttlMs: number;
+}
+
 export interface AgentSettingsConfig {
   maxIterations: number;
   temperature: number;
@@ -98,6 +109,7 @@ export interface AgentSettingsConfig {
   bash: BashConfig;
   skills: SkillsConfig;
   mcp: McpAgentConfig;
+  plugins: PluginsConfig;
   dataCollection: { enabled: boolean };
   debug: boolean;
 }
@@ -134,6 +146,8 @@ export interface AgentHost {
   sessions: SessionManager;
   emotions: EmotionManager;
   skills: SkillRuntime;
+  /** 其他插件的 AISkill 工具 */
+  pluginRuntime: PluginRuntime;
   /** 长期记忆；vector 服务缺失时仍可用（退化为关键词） */
   memory?: MemoryRuntime;
   getMemory(): AgentMemoryConfig;
@@ -143,6 +157,8 @@ export interface AgentHost {
   resolveModel(): ResolvedModel | null;
   workspaceRoot(userId: string): string;
   isAllowed(userId: string): Promise<boolean>;
+  /** 用户对应的技能权限角色 */
+  role(userId: string): SkillPermissionRole;
   updateBase(patch: Partial<AgentBaseConfig>): Promise<void>;
   logger: MiokuContext["logger"];
 }

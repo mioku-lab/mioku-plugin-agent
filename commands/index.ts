@@ -1,4 +1,3 @@
-import type { AIUsageRecordSummary, MessageEvent } from "mioku";
 import { getPluginRuntimeState, getService } from "mioku";
 import { McpService } from "mioku-service-mcp";
 import type { AgentHost } from "../types";
@@ -6,8 +5,9 @@ import type { SessionPlanItem } from "../db";
 import { maybeCompact } from "../core/compaction";
 import { generateSessionTitle } from "../core/title";
 import { stopAgentTurn } from "../core/loop";
-import { identityOf } from "../core/identity";
 import { PERMISSION_LEVELS } from "../tools/perm";
+import { registerStatusCommand } from "./status";
+import { formatTime, reply, requireUser, sessionLabel } from "./shared";
 
 const CLEAR_CONFIRM_TTL_MS = 60_000;
 
@@ -16,39 +16,6 @@ const resumeListCache = new Map<
   { generations: number[]; at: number }
 >();
 const pendingClear = new Map<string, number>();
-
-async function reply(event: MessageEvent, text: string): Promise<void> {
-  await event.reply(text, true);
-}
-
-async function requireUser(
-  host: AgentHost,
-  event: MessageEvent,
-): Promise<string> {
-  const identity = identityOf(event);
-  if (!identity.userId) {
-    await reply(event, "agent 命令需要在私聊中使用");
-  }
-  return identity.scope;
-}
-
-function formatTime(ts: number): string {
-  const date = new Date(ts);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function sessionLabel(session: {
-  title: string;
-  sessionId: string;
-  updatedAt: number;
-  messageCount?: number;
-}): string {
-  const title = session.title || "(未命名)";
-  const count =
-    session.messageCount !== undefined ? `，${session.messageCount} 条` : "";
-  return `${title}（${formatTime(session.updatedAt)}${count}）`;
-}
 
 async function backgroundTitle(
   host: AgentHost,
@@ -96,49 +63,6 @@ function renderPlan(items: SessionPlanItem[]): string {
     .join("\n");
 }
 
-function buildUsageLines(host: AgentHost, sessionId: string): string[] {
-  const records: AIUsageRecordSummary[] =
-    host.aiService.getUsageRecords?.({ sessionId, limit: 200 }) ?? [];
-  if (records.length === 0) {
-    return ["- Token：本会话暂无请求记录"];
-  }
-  const okRecords = records.filter((record) => record.success);
-  if (okRecords.length === 0) {
-    return ["- Token：本会话暂无成功请求"];
-  }
-  const totalInput = okRecords.reduce(
-    (sum, record) => sum + record.inputTokens,
-    0,
-  );
-  const totalOutput = okRecords.reduce(
-    (sum, record) => sum + record.outputTokens,
-    0,
-  );
-  const totalDuration = okRecords.reduce(
-    (sum, record) => sum + record.durationMs,
-    0,
-  );
-  const last = okRecords[0];
-  const lastSpeed =
-    last.durationMs > 0 ? (last.outputTokens / last.durationMs) * 1000 : 0;
-  const avgSpeed = totalDuration > 0 ? (totalOutput / totalDuration) * 1000 : 0;
-
-  const lines = [
-    `- Token 速度：上次 ~${lastSpeed.toFixed(1)} tok/s / 平均 ~${avgSpeed.toFixed(1)} tok/s（${okRecords.length} 次请求）`,
-    `- 会话 Token：累计 ~${(totalInput + totalOutput).toLocaleString()}（输入 ~${totalInput.toLocaleString()} / 输出 ~${totalOutput.toLocaleString()}）`,
-  ];
-
-  const resolved = host.resolveModel();
-  if (resolved && resolved.contextWindow > 0) {
-    const contextTokens = last.inputTokens + last.outputTokens;
-    const percent = ((contextTokens / resolved.contextWindow) * 100).toFixed(1);
-    lines.push(
-      `- 上下文占用：~${contextTokens.toLocaleString()} / ${resolved.contextWindow.toLocaleString()} tokens（${percent}%，按最近一次请求）`,
-    );
-  }
-  return lines;
-}
-
 export function registerCommands(host: AgentHost): void {
   const { ctx } = host;
 
@@ -150,7 +74,7 @@ export function registerCommands(host: AgentHost): void {
     description: "批准或拒绝 agent 的命令执行审批",
     usage: ".agent approve / .agent deny",
     handler: async ({ event, match }) => {
-      const userId = await requireUser(host, event);
+      const userId = await requireUser(event);
       if (!userId) return;
       const action = String(match?.[1] ?? "").toLowerCase();
       const id = String(match?.[2] ?? "").trim();
@@ -182,7 +106,7 @@ export function registerCommands(host: AgentHost): void {
     permission: "master",
     description: "已开启新会话",
     handler: async ({ event }) => {
-      const userId = await requireUser(host, event);
+      const userId = await requireUser(event);
       if (!userId) return;
       const oldSession = host.sessions.get(userId);
       const session = host.sessions.newSession(userId);
@@ -200,7 +124,7 @@ export function registerCommands(host: AgentHost): void {
     description: "列出/恢复后台会",
     usage: ".agent resume / .agent resume 1",
     handler: async ({ event, match }) => {
-      const userId = await requireUser(host, event);
+      const userId = await requireUser(event);
       if (!userId) return;
       const index = match?.[1] ? Number(match[1]) : undefined;
 
@@ -266,7 +190,7 @@ export function registerCommands(host: AgentHost): void {
     description: "归档会话",
     usage: ".agent archive / .agent archive list / .agent archive 1",
     handler: async ({ event, match }) => {
-      const userId = await requireUser(host, event);
+      const userId = await requireUser(event);
       if (!userId) return;
       const arg = match?.[1]?.toLowerCase();
 
@@ -324,7 +248,7 @@ export function registerCommands(host: AgentHost): void {
     description: "查看或修改 agent 权限级别",
     usage: ".agent permission [级别]",
     handler: async ({ event, match }) => {
-      await requireUser(host, event);
+      await requireUser(event);
       const level = match?.[1]?.toLowerCase();
       if (!level) {
         const base = host.getBase();
@@ -377,7 +301,7 @@ export function registerCommands(host: AgentHost): void {
     description: "查看/设置/清除当前会话目标",
     usage: ".agent goal / .agent goal <目标> / .agent goal clear",
     handler: async ({ event, match }) => {
-      const userId = await requireUser(host, event);
+      const userId = await requireUser(event);
       if (!userId) return;
       const session = host.sessions.get(userId);
       const text = match?.[1]?.trim();
@@ -408,7 +332,7 @@ export function registerCommands(host: AgentHost): void {
     description: "查看/设置/清除会话计划",
     usage: ".agent plan / .agent plan <每行一项> / .agent plan clear",
     handler: async ({ event, match }) => {
-      const userId = await requireUser(host, event);
+      const userId = await requireUser(event);
       if (!userId) return;
       const session = host.sessions.get(userId);
       const text = match?.[1]?.trim();
@@ -441,7 +365,7 @@ export function registerCommands(host: AgentHost): void {
     permission: "master",
     description: "清空当前 agent 会话的上下文",
     handler: async ({ event }) => {
-      const userId = await requireUser(host, event);
+      const userId = await requireUser(event);
       if (!userId) return;
       const sessionId = host.sessions.sessionId(userId);
       host.sessions.reset(userId);
@@ -457,7 +381,7 @@ export function registerCommands(host: AgentHost): void {
     description: "清除该用户的全部保存会话",
     usage: ".agent clear / .agent clear confirm",
     handler: async ({ event, match }) => {
-      const userId = await requireUser(host, event);
+      const userId = await requireUser(event);
       if (!userId) return;
       const confirmed = String(match?.[1] ?? "").toLowerCase();
 
@@ -515,7 +439,7 @@ export function registerCommands(host: AgentHost): void {
     description: "停止当前正在运行的会话",
     usage: ".agent stop",
     handler: async ({ event }) => {
-      const userId = await requireUser(host, event);
+      const userId = await requireUser(event);
       if (!userId) return;
       const result = stopAgentTurn(host, userId);
       const lines = [
@@ -536,7 +460,7 @@ export function registerCommands(host: AgentHost): void {
     permission: "master",
     description: "立即压缩当前会话的较早上下文为摘要",
     handler: async ({ event }) => {
-      const userId = await requireUser(host, event);
+      const userId = await requireUser(event);
       if (!userId) return;
       await reply(event, "正在压缩会话上下文…");
       const result = await maybeCompact(host, userId, { force: true });
@@ -549,60 +473,7 @@ export function registerCommands(host: AgentHost): void {
     },
   });
 
-  ctx.command({
-    name: "agent-status",
-    match: /^\.?agent\s+status$/i,
-    prefixes: false,
-    permission: "master",
-    description: "查看 agent 会话、权限、token 用量与运行状态",
-    handler: async ({ event }) => {
-      const userId = await requireUser(host, event);
-      if (!userId) return;
-      const base = host.getBase();
-      const resolved = host.resolveModel();
-      const session = host.sessions.get(userId);
-      const shared = await host.getChatShared();
-      const stats = host.db.getRunStats(userId);
-      const pending = host.approvals.listByUser(userId);
-      const history = host.sessions.history(session);
-      const messageCount = host.db.countMessages(session.sessionId);
-      const emotion = shared.emotion
-        ? host.emotions.getCurrent(session.emotion, shared.emotion)
-        : null;
-
-      const lines = [
-        `会话：${session.sessionId}${session.title ? `「${session.title}」` : ""}`,
-        `- 消息：${messageCount} 条（摘要后 ${history.length} 条在上下文${session.summary ? "，含摘要" : ""}）`,
-        `- 权限级别：${base.permissionLevel}`,
-        `- 工作区：${host.workspaceRoot(userId)}`,
-        `- 模型：${resolved ? resolved.model : "(未配置)"}${
-          resolved?.isMultimodal ? "（多模态）" : ""
-        }`,
-        `- 情绪：${emotion ?? "无"}`,
-      ];
-      lines.push(...buildUsageLines(host, session.sessionId));
-      lines.push(
-        `- 历史运行：${stats.runs} 次 / 工具调用 ${stats.toolCalls} 次`,
-        `- 目标：${session.goal ? session.goal.slice(0, 80) : "无"}`,
-        `- 计划：${
-          session.plan.length > 0
-            ? `${session.plan.filter((item) => item.status === "completed").length}/${session.plan.length} 完成`
-            : "无"
-        }`,
-        `- 待审批：${
-          pending.length > 0
-            ? pending
-                .map(
-                  (item) =>
-                    `${item.kind === "mcp" ? "MCP " : ""}${item.target.slice(0, 40)}（用途：${item.purpose.slice(0, 40)}）`,
-                )
-                .join("; ")
-            : "无"
-        }`,
-      );
-      await reply(event, lines.join("\n"));
-    },
-  });
+  registerStatusCommand(host);
 
   ctx.command({
     name: "agent-skill",
@@ -612,7 +483,7 @@ export function registerCommands(host: AgentHost): void {
     description: "查看/加载/卸载 agent 技能",
     usage: ".agent skill [list|info <名称>|use <名称>|off <名称>|reload]",
     handler: async ({ event, match }) => {
-      const userId = await requireUser(host, event);
+      const userId = await requireUser(event);
       if (!userId) return;
       const settings = host.getSettings();
       if (!settings.skills.enabled) {
@@ -728,7 +599,7 @@ export function registerCommands(host: AgentHost): void {
     usage:
       ".agent mcp [list|tools <名称>|status <名称>|connect <名称>|disconnect <名称>|reload]",
     handler: async ({ event, match }) => {
-      await requireUser(host, event);
+      await requireUser(event);
       const mcp = getService(host.ctx, McpService);
       if (!mcp) {
         await reply(event, "MCP 服务未加载，请先安装 mioku-service-mcp");
@@ -870,7 +741,7 @@ export function registerCommands(host: AgentHost): void {
       ".agent memory group        列出可查的群聊",
     ].join("\n"),
     handler: async ({ event, match }) => {
-      const userId = await requireUser(host, event);
+      const userId = await requireUser(event);
       if (!userId) return;
       const memory = host.memory;
       if (!memory) {

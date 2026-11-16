@@ -32,13 +32,14 @@ export function createSendFileTool(deps: DeliverToolDeps): AITool {
       }
       if (!deps.bot) return { error: "bot is not connected" };
       const name = args?.name ? String(args.name) : path.basename(filePath);
-      await sendLocalFile(
+      const sent = await sendLocalFile(
         deps.ctx,
         deps.bot,
         { type: "private", user_id: deps.userId },
         filePath,
         name,
       );
+      if (!sent) return { error: `Failed to send file: ${filePath}` };
       return { success: true, file: filePath, name };
     },
   };

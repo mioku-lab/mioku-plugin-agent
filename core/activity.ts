@@ -5,6 +5,7 @@ import type {
   MiokuContext,
 } from "mioku";
 import type { AgentPermissionLevel } from "../types";
+import { formatClock, formatDuration, truncate } from "./format";
 
 export type ActivityKind = "bash" | "write" | "edit" | "mcp";
 
@@ -44,24 +45,6 @@ const KIND_LABELS: Record<ActivityKind, string> = {
 };
 
 const OUTPUT_EXCERPT = 240;
-
-function truncate(text: string, max: number): string {
-  const value = String(text ?? "").replace(/\s+/g, " ").trim();
-  return value.length > max ? `${value.slice(0, max)}…` : value;
-}
-
-function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
-  const seconds = ms / 1000;
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}m${Math.round(seconds % 60)}s`;
-}
-
-function formatClock(date: Date): string {
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
 
 export class TurnActivity {
   private entries: ActivityEntry[] = [];
