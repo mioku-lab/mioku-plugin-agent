@@ -96,7 +96,7 @@ function overviewText(options: {
     `- 权限级别：${base.permissionLevel}`,
     `- 工作区：${host.workspaceRoot(options.scope)}`,
     `- 模型：${resolved ? resolved.model : "(未配置)"}${
-      resolved?.isMultimodal ? "（多模态）" : ""
+      resolved?.isMultimodal ? "（支持视觉）" : ""
     }`,
     `- 情绪：${options.emotion ?? "无"}`,
     ...buildUsageLines(host, session.sessionId),

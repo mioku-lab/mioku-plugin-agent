@@ -1,4 +1,9 @@
-import type { AIInstance, AIModelRole, AIService } from "mioku";
+import type {
+  AIInstance,
+  AIModelDescriptor,
+  AIModelRole,
+  AIService,
+} from "mioku";
 import type { ResolvedModel } from "../types";
 
 const OVERRIDE_INSTANCE_PREFIX = "__agent_override_";
@@ -119,6 +124,15 @@ export function resolveAgentModel(options: {
 
   let instance = main;
   let model = modelIdOf(bindings.main, main);
+  let mainProviderId = instances.find(
+    (item) =>
+      item.role === "main" ||
+      item.name === "main" ||
+      item.name === instanceName(main),
+  )?.providerId;
+  if (!mainProviderId && bindings.main) {
+    mainProviderId = splitModelFullId(bindings.main)?.providerId;
+  }
   if (overrideFullId && overrideParsed) {
     const target =
       (override && override.key === overrideFullId
@@ -133,6 +147,7 @@ export function resolveAgentModel(options: {
       // 覆盖模型的提供商可达：用它的实例 + 它的模型
       instance = target;
       model = overrideDesc?.modelId ?? overrideParsed.modelId;
+      mainProviderId = overrideParsed.providerId;
     }
     // 提供商不可达时退回主模型，绝不把别家的模型名发给主提供商的 client
   }
@@ -152,17 +167,17 @@ export function resolveAgentModel(options: {
     visionModel = workingModel;
   }
 
-  const visionDesc =
-    models.find((item) => item.id === bindings.vision) ||
-    models.find((item) => item.modelId === visionModel);
-  // 有覆盖时，直接吃图片的是覆盖模型，能力要以它为准
-  const isMultimodal = overrideDesc
-    ? (overrideDesc.capabilities?.includes("vision") ?? false)
-    : (visionDesc?.capabilities?.includes("vision") ?? Boolean(visionModel));
+  // 以实际主模型（含覆盖）的能力为准
   const mainDesc =
-    overrideDesc ||
+    (mainProviderId
+      ? models.find(
+          (item) =>
+            item.providerId === mainProviderId && item.modelId === model,
+        )
+      : undefined) ||
     models.find((item) => item.id === bindings.main) ||
     models.find((item) => item.modelId === model);
+  const isMultimodal = Boolean(mainDesc?.capabilities?.includes("vision"));
 
   return {
     instance,
